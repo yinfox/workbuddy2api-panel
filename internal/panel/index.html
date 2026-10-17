@@ -576,6 +576,14 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   /* 用量统计条已改用 .kpis（见「用量视图」段），此处不再保留 .stats.compact 变体。 */
 
   /* 到期提醒卡片（首页）：每账号一行，色点=危险度，正文数字用 mono 对齐。 */
+  /* 默认折叠：账号多时整列会把首页拉得很长（issue：22 账号占满首屏），
+     头部「展开/收起」切换，选择持久化在 localStorage。 */
+  #expBox.collapsed > .pad { display: none; }
+  /* 折叠时的头部预警简介：≤3 天红 / ≤7 天琥珀 / 无近期到期绿。 */
+  .exp-sum { font-size: 12px; font-family: var(--mono); }
+  .exp-sum.ok { color: var(--ok); }
+  .exp-sum.warn { color: var(--warn); }
+  .exp-sum.bad { color: var(--bad); font-weight: 600; }
   .exp-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 0;
     font-size: 12.5px; }
   .exp-row + .exp-row { border-top: 1px solid var(--line-soft); }
@@ -584,6 +592,19 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
   .exp-main { color: var(--ink-2, inherit); }
   .exp-main b { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .exp-main .note { margin-top: 2px; font-size: 11px; color: var(--ink-3); }
+
+  /* 账号池筛选标签行：状态组 + 类型组，chips 复用日志页的 .chips/.chip 样式。 */
+  .flt { display: flex; gap: 16px; flex-wrap: wrap; align-items: center;
+    padding: 10px 14px 0; }
+  .flt .chips { gap: 6px; }
+  .flt .chip .cnt { opacity: .65; font-family: var(--mono); margin-left: 2px; }
+
+  /* 账号池表头排序：可点表头 + 升降序箭头。 */
+  table.acc th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+  table.acc th.sortable:hover { color: var(--accent); }
+  table.acc th .arr { display: inline-block; width: 1em; margin-left: 2px;
+    font-size: 10px; color: var(--ink-3); }
+  table.acc th.sorted .arr { color: var(--accent); }
   .exp-main.err { color: var(--bad); }
 
 </style>
@@ -652,11 +673,13 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <!-- 卡片默认可见：此前 hidden + 「仅点检查才渲染」形成死锁（按钮藏在隐藏卡片里，
            用户看不到也就点不到，issue #137）。现在进页面即用 /overview 的到期快照渲染
            （数据来自 state.json，不经上游），「检查」按钮改为拉取逐包明细的增强入口。 -->
-      <div class="box" id="expBox">
+      <div class="box collapsed" id="expBox">
         <header>
           <h3>积分到期提醒<span class="hint">按最近到期批次估算 · 日均需耗 = 批次剩余 ÷ 距到期天数 · 上游按失效时刻先后自动优先扣减（FEFO）</span></h3>
           <span class="grow"></span>
+          <span class="exp-sum" id="expSummary"></span>
           <span class="note" id="expNote"></span>
+          <button class="xs" id="btnExpToggle">展开</button>
           <button class="xs" id="btnExp">检查</button>
         </header>
         <div class="pad"><div id="expList"></div></div>
@@ -672,12 +695,34 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnActivityAll">活跃上报</button>
           <button class="xs" id="btnKeepaliveAll">全部保活</button>
         </header>
+        <!-- 筛选标签：状态组 + 类型组，可组合（AND）。每枚 chip 带实时计数。 -->
+        <div class="flt">
+          <span class="chips" id="accStateChips">
+            <button class="xs chip on" data-v="">全部</button>
+            <button class="xs chip" data-v="ok">可用</button>
+            <button class="xs chip" data-v="cool">冷却中</button>
+            <button class="xs chip" data-v="paused">已暂停</button>
+            <button class="xs chip" data-v="disabled">已禁用</button>
+          </span>
+          <span class="chips" id="accRealmChips">
+            <button class="xs chip on" data-v="">全部类型</button>
+            <button class="xs chip" data-v="cn">国内版</button>
+            <button class="xs chip" data-v="global">国际版</button>
+            <button class="xs chip" data-v="enterprise">企业版</button>
+          </span>
+        </div>
         <div class="tbl-wrap">
-        <table class="acc">
+        <table class="acc" id="accTable">
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
-            <th>账号</th><th>状态</th><th>积分</th>
-            <th>成功 / 失败</th><th>在途</th><th>用量</th><th>最近成功</th><th class="c-acts"></th>
+            <th class="sortable" data-sort="who">账号<span class="arr"></span></th>
+            <th class="sortable" data-sort="state">状态<span class="arr"></span></th>
+            <th class="sortable" data-sort="cred">积分<span class="arr"></span></th>
+            <th class="sortable" data-sort="succ">成功 / 失败<span class="arr"></span></th>
+            <th class="sortable" data-sort="inflight">在途<span class="arr"></span></th>
+            <th class="sortable" data-sort="usage">用量<span class="arr"></span></th>
+            <th class="sortable" data-sort="last">最近成功<span class="arr"></span></th>
+            <th class="c-acts"></th>
           </tr></thead>
           <tbody id="accBody"></tbody>
         </table>
@@ -691,10 +736,16 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <span class="note" id="mlNote"></span>
         </header>
         <div class="tbl-wrap">
-        <table class="acc">
+        <table class="acc" id="mlTable">
           <thead><tr>
-            <th>模型</th><th>域</th><th>状态</th><th>可选 / 总数</th>
-            <th>锁定账号</th><th>最早解锁</th><th>全池解锁</th><th>原因</th>
+            <th class="sortable" data-sort="model">模型<span class="arr"></span></th>
+            <th class="sortable" data-sort="realm">域<span class="arr"></span></th>
+            <th class="sortable" data-sort="state">状态<span class="arr"></span></th>
+            <th class="sortable" data-sort="servable">可选 / 总数<span class="arr"></span></th>
+            <th class="sortable" data-sort="locked">锁定账号<span class="arr"></span></th>
+            <th class="sortable" data-sort="unlock">最早解锁<span class="arr"></span></th>
+            <th class="sortable" data-sort="fullunlock">全池解锁<span class="arr"></span></th>
+            <th>原因</th>
           </tr></thead>
           <tbody id="mlBody"></tbody>
         </table>
@@ -783,8 +834,15 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs ghost" id="mdReset" title="清空全部筛选条件">重置</button>
         </div>
         <div class="tbl-wrap">
-        <table class="acc md">
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th><th>默认档</th><th>支持的思考档位</th><th>上下文长度</th><th>最大输出</th></tr></thead>
+        <table class="acc md" id="mdTable">
+          <thead><tr><th class="mark" aria-hidden="true"></th>
+            <th class="sortable" data-sort="id">模型<span class="arr"></span></th>
+            <th class="sortable" data-sort="rate">积分倍率<span class="arr"></span></th>
+            <th class="sortable" data-sort="effort">默认档<span class="arr"></span></th>
+            <th class="sortable" data-sort="efforts">支持的思考档位<span class="arr"></span></th>
+            <th class="sortable" data-sort="context">上下文长度<span class="arr"></span></th>
+            <th class="sortable" data-sort="output">最大输出<span class="arr"></span></th>
+          </tr></thead>
           <tbody id="mdBody"></tbody>
         </table>
         </div>
@@ -865,7 +923,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           </label>
         </header>
         <div class="tbl-wrap">
-          <table class="acc zebra">
+          <table class="acc zebra" id="usDimTable">
             <thead id="usDimHead"></thead>
             <tbody id="usDimBody"></tbody>
           </table>
@@ -884,7 +942,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         </header>
         <div class="kpis k4" id="usCreditStats"></div>
         <div class="tbl-wrap">
-          <table class="acc zebra">
+          <table class="acc zebra" id="usCreditTable">
             <thead id="usCreditHead"></thead>
             <tbody id="usCreditBody"></tbody>
           </table>
@@ -1117,11 +1175,17 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <button class="xs" id="btnReqReload">重新读取</button>
         </div>
         <div class="tbl-wrap req-wrap">
-          <table class="acc req">
+          <table class="acc req" id="reqTable">
             <thead><tr>
-              <th>时间</th><th>结果</th><th>模型</th><th>账号</th>
+              <th class="sortable" data-sort="time">时间<span class="arr"></span></th>
+              <th class="sortable" data-sort="status">结果<span class="arr"></span></th>
+              <th class="sortable" data-sort="model">模型<span class="arr"></span></th>
+              <th class="sortable" data-sort="account">账号<span class="arr"></span></th>
               <th>来源 IP</th><th>User-Agent</th>
-              <th class="num">耗时</th><th class="num">Token</th><th class="num">积分</th><th>请求 ID</th>
+              <th class="num sortable" data-sort="dur">耗时<span class="arr"></span></th>
+              <th class="num sortable" data-sort="tok">Token<span class="arr"></span></th>
+              <th class="num sortable" data-sort="credit">积分<span class="arr"></span></th>
+              <th>请求 ID</th>
             </tr></thead>
             <tbody id="reqBody"></tbody>
           </table>
@@ -1158,7 +1222,12 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <div class="state" id="taskState"><span class="dots">加载中</span></div>
       <div class="tbl-wrap">
         <table class="acc md" id="taskTable" hidden>
-          <thead><tr><th class="mark" aria-hidden="true"></th><th>任务</th><th>进度</th><th>奖励</th><th>状态</th><th class="c-acts"></th></tr></thead>
+          <thead><tr><th class="mark" aria-hidden="true"></th>
+            <th class="sortable" data-sort="title">任务<span class="arr"></span></th>
+            <th class="sortable" data-sort="prog">进度<span class="arr"></span></th>
+            <th class="sortable" data-sort="credit">奖励<span class="arr"></span></th>
+            <th class="sortable" data-sort="state">状态<span class="arr"></span></th>
+            <th class="c-acts"></th></tr></thead>
           <tbody id="taskBody"></tbody>
         </table>
       </div>

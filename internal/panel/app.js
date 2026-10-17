@@ -367,12 +367,140 @@ setTimeout(() => {
 }, 0);
 
 /* ── 账号池 ───────────────────────────────────────────────────────── */
+/* 账号池筛选标签：状态组（可用/冷却中/已暂停/已禁用）+ 类型组（国内/国际/企业），
+   两组 AND 组合。lastAccList 缓存最近一次 /overview 的账号列表，点 chip 本地重渲染，
+   不额外发请求；每次 overview 刷新进来也带着当前筛选条件重放。 */
+let lastAccList = [];
+const accFilter = { state: '', realm: '' };
+
+// accStateOf 账号状态分类（与 renderAccounts 行内判定同口径，抽出供筛选复用）。
+function accStateOf(s) {
+  if (s.disabled) return 'disabled';
+  if (s.paused) return 'paused';
+  const bl = (new Date(s.breaker_until || 0) - Date.now()) / 1000;
+  const dg = (new Date(s.degrade_until || 0) - Date.now()) / 1000;
+  const cool = Math.max(s.cool_remaining_sec || 0, bl > 0 ? bl : 0, dg > 0 ? dg : 0);
+  return cool > 0 ? 'cool' : 'ok';
+}
+
+function accRealmOf(s) {
+  if (s.enterprise) return 'enterprise';
+  return s.realm === 'global' ? 'global' : 'cn';
+}
+
+function accMatchFilter(s) {
+  if (accFilter.state && accStateOf(s) !== accFilter.state) return false;
+  if (accFilter.realm && accRealmOf(s) !== accFilter.realm) return false;
+  return true;
+}
+
+/* 通用表头排序：表头 th.sortable[data-sort] + 箭头指示，点击 升序→降序→默认序 三态循环。
+   每张表一个状态槽（TSORT[表id]），applySort 在渲染前对数据排序（与筛选叠加：先筛后排）。
+   spec: { sort键: row => 可比较值（数字或字符串） }。 */
+const TSORT = {};
+function sortState(tid) { return TSORT[tid] || (TSORT[tid] = { key: '', dir: 1 }); }
+
+function applySort(list, tid, spec) {
+  const st = sortState(tid);
+  const f = spec[st.key];
+  if (!f) return list;
+  return list.slice().sort((a, b) => {
+    const x = f(a), y = f(b);
+    const c = typeof x === 'string' || typeof y === 'string'
+      ? String(x).localeCompare(String(y))
+      : (x < y ? -1 : x > y ? 1 : 0);
+    return c * st.dir;
+  });
+}
+
+function paintSortHeaders(tid) {
+  const st = sortState(tid);
+  document.querySelectorAll('#' + tid + ' th.sortable').forEach(th => {
+    const on = th.dataset.sort === st.key;
+    th.classList.toggle('sorted', on);
+    const arr = th.querySelector('.arr');
+    if (arr) arr.textContent = on ? (st.dir > 0 ? '↑' : '↓') : '';
+  });
+}
+
+// bindSortHeaders 绑定表头点击（事件委托在 table 上，动态重写的 thead 也有效）。
+function bindSortHeaders(tid, spec, rerender) {
+  const tbl = document.getElementById(tid);
+  if (!tbl) return;
+  tbl.addEventListener('click', ev => {
+    const th = ev.target.closest('th.sortable');
+    if (!th || !tbl.contains(th)) return;
+    const st = sortState(tid), k = th.dataset.sort;
+    if (!spec[k]) return;
+    if (st.key !== k) { st.key = k; st.dir = 1; }
+    else if (st.dir === 1) st.dir = -1;
+    else { st.key = ''; st.dir = 1; }
+    paintSortHeaders(tid);
+    rerender();
+  });
+}
+
+// 账号池排序键（状态用分类秩：可用→冷却→暂停→禁用，而不是按字母）。
+const ACC_SORT_SPEC = {
+  who: s => (s.nickname || s.uid || '').toLowerCase(),
+  state: s => ({ ok: 0, cool: 1, paused: 2, disabled: 3 })[accStateOf(s)],
+  cred: s => s.credits == null ? -1 : s.credits,
+  succ: s => s.success_count || 0,
+  inflight: s => s.in_flight || 0,
+  usage: s => (s.token_usage && s.token_usage.total_tokens) || 0,
+  last: s => parseAPITime(s.last_success) || 0,
+};
+
+bindSortHeaders('accTable', ACC_SORT_SPEC, () => renderAccounts(lastAccList));
+
+// updateAccChips 把各 chip 的实时计数刷上去（基于全量列表，不随筛选变化）。
+function updateAccChips(list) {
+  const stateCnt = { ok: 0, cool: 0, paused: 0, disabled: 0 };
+  const realmCnt = { cn: 0, global: 0, enterprise: 0 };
+  for (const s of list) {
+    stateCnt[accStateOf(s)]++;
+    realmCnt[accRealmOf(s)]++;
+  }
+  const paint = (id, cnts, total) => {
+    const el = $(id);
+    if (!el) return;
+    el.querySelectorAll('button[data-v]').forEach(b => {
+      const v = b.dataset.v;
+      const n = v === '' ? total : (cnts[v] || 0);
+      const label = b.textContent.replace(/\s*\d+$/, '');
+      b.innerHTML = esc(label) + ' <span class="cnt">' + n + '</span>';
+    });
+  };
+  paint('accStateChips', stateCnt, list.length);
+  paint('accRealmChips', realmCnt, list.length);
+}
+
+for (const [id, key] of [['accStateChips', 'state'], ['accRealmChips', 'realm']]) {
+  const el = $(id);
+  if (!el) continue;
+  el.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-v]');
+    if (!b) return;
+    accFilter[key] = b.dataset.v;
+    el.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
+    renderAccounts(lastAccList);
+  });
+}
+
 function renderAccounts(list) {
+  lastAccList = list;
+  updateAccChips(list);
+  const filtered = list.filter(accMatchFilter);
   const tb = $('accBody');
   if (!list.length) {
     tb.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>';
     return;
   }
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="9"><div class="empty">没有匹配当前筛选条件的账号</div></td></tr>';
+    return;
+  }
+  list = applySort(filtered, 'accTable', ACC_SORT_SPEC);
   // 有总额度（credits_total）→ 进度条按自身 剩余/总额 百分比；旧数据无总额 → 退回池内最高=100%
   const maxCred = Math.max(1, ...list.map(s => s.credits || 0));
   tb.innerHTML = list.map(s => {
@@ -454,8 +582,22 @@ function renderAccounts(list) {
 }
 
 // renderModelLocks 模型锁池：哪些模型不能用、锁了几个号、还要锁多久。
-// 后端 model_locks 已按「整池不可用 → 没号可用 → 部分限流」排好序，这里只做展示。
+// 后端 model_locks 已按「整池不可用 → 没号可用 → 部分限流」排好序（默认序），
+// 表头排序在默认序基础上叠加。
+let lastMLRows = [];
+const ML_SORT_SPEC = {
+  model: r => String(r.model || ''),
+  realm: r => String(r.realm || ''),
+  state: r => ({ locked: 0, starved: 1, partial: 2 })[r.state] ?? 3,
+  servable: r => r.servable || 0,
+  locked: r => r.locked || 0,
+  unlock: r => parseAPITime(r.unlock_at || r.fully_unlock_at) || 0,
+  fullunlock: r => parseAPITime(r.fully_unlock_at) || 0,
+};
+bindSortHeaders('mlTable', ML_SORT_SPEC, () => renderModelLocks(lastMLRows));
+
 function renderModelLocks(rows) {
+  lastMLRows = rows || [];
   const tb = $('mlBody');
   if (!tb) return;
   const note = $('mlNote');
@@ -464,6 +606,7 @@ function renderModelLocks(rows) {
     if (note) note.textContent = '';
     return;
   }
+  rows = applySort(rows, 'mlTable', ML_SORT_SPEC);
   const STATE = { locked: ['bad', '整池不可用'], starved: ['warn', '没号可用'], partial: ['warn', '部分限流'] };
   const left = iso => {
     const ms = parseAPITime(iso);
@@ -729,9 +872,24 @@ function mdRowHtml(m, pr) {
     outCell(m, pr) + '</tr>';
 }
 
+/* 模型目录表头排序（叠加在下拉排序之上：下拉定基调，表头可再调；第三击回默认）。
+   默认档按档位秩排（off→max），不是按字母；思考档位列按支持的档位数。
+   注意：须放在 mdRowHtml 之后——前端测试按「mdRateValue → mdRowHtml」截取纯函数
+   切片进 node vm 跑，混入带 document 依赖的绑定代码会炸。 */
+const MD_EFFORT_RANK = { off: 0, minimal: 1, low: 2, medium: 3, high: 4, xhigh: 5, max: 6 };
+const MD_SORT_SPEC = {
+  id: m => String(m.id || ''),
+  rate: m => mdRateValue(m),
+  effort: m => MD_EFFORT_RANK[m.default_effort] != null ? MD_EFFORT_RANK[m.default_effort] : -1,
+  efforts: m => (m.supported_efforts || []).length,
+  context: m => { const n = Number(m.context_length); return Number.isFinite(n) ? n : 0; },
+  output: m => { const n = Number(m.max_output_tokens); return Number.isFinite(n) ? n : 0; },
+};
+bindSortHeaders('mdTable', MD_SORT_SPEC, () => renderModels());
+
 function renderModels() {
   const tb = $('mdBody');
-  const list = mdSortList(mdAll.filter(m => mdMatch(m)));
+  const list = applySort(mdSortList(mdAll.filter(m => mdMatch(m))), 'mdTable', MD_SORT_SPEC);
   if (!list.length) {
     tb.innerHTML = '<tr><td colspan="7"><div class="empty">没有符合当前筛选条件的模型</div></td></tr>';
   } else {
@@ -854,6 +1012,19 @@ function reqOutcomeTag(e) {
   return '<span class="tag ' + cls + '">' + esc(String(e && e.status || '—') + ' ' + label) + '</span>';
 }
 
+/* 请求记录表头排序。credit 未知（归档旧条目）排最后（-1 在降序时沉底）。 */
+const REQ_SORT_SPEC = {
+  time: e => Date.parse(e && e.time || '') || 0,
+  status: e => Number(e && e.status) || 0,
+  model: e => String(e && e.model || ''),
+  account: e => String(e && e.account || ''),
+  dur: e => Number(e && e.duration_ms) || 0,
+  tok: e => Number(e && e.total_tokens || 0) ||
+    (Number(e && e.prompt_tokens || 0) + Number(e && e.completion_tokens || 0)),
+  credit: e => (e && e.credit_known) ? (Number(e.credit) || 0) : -1,
+};
+bindSortHeaders('reqTable', REQ_SORT_SPEC, () => renderRequestTable());
+
 function reqTokenCell(e) {
   const total = Number(e && e.total_tokens || 0) ||
     (Number(e && e.prompt_tokens || 0) + Number(e && e.completion_tokens || 0));
@@ -869,7 +1040,7 @@ function reqCreditCell(e) {
 /* renderRequestTable 渲染请求记录表。来源列是这一版的重点：IP 用等宽字体方便扫，
    UA 单行截断（完整值在 title 里，行本身用 requestLogText 作 tooltip）。 */
 function renderRequestTable() {
-  const list = reqEntries.filter(e => reqMatch(e));
+  const list = applySort(reqEntries.filter(e => reqMatch(e)), 'reqTable', REQ_SORT_SPEC);
   const tb = $('reqBody');
   if (!tb) return;
   tb.innerHTML = list.map(e => {
@@ -1325,9 +1496,31 @@ async function loadTasks() {
       st.textContent = '该账号暂无任务';
       return;
     }
-    // 有进度或可领取的排前面，已领取沉底——一眼看到"现在该做什么"。
+    // 有进度或可领取的排前面，已领取沉底——一眼看到"现在该做什么"（默认序，可被表头排序覆盖）。
     list.sort((a, b) => (a.claimed - b.claimed) || (b.claimable - a.claimable) || String(a.task_code).localeCompare(String(b.task_code)));
-    $('taskBody').innerHTML = list.map(t => {
+    taskList = list;
+    renderTaskRows();
+    st.hidden = true;
+    tb.hidden = false;
+  } catch (e) {
+    st.className = 'state err';
+    st.textContent = e.message;
+  }
+}
+
+/* 任务表行渲染（与 loadTasks 分离，表头排序时按缓存 taskList 重渲染，不重查上游）。
+   排序键：任务名 / 进度比 / 奖励积分 / 状态秩（可领取最前，已领取最后）。 */
+let taskList = [];
+const TASK_SORT_SPEC = {
+  title: t => String(t.title || t.task_code || ''),
+  prog: t => (t.target ? (t.current ?? 0) / t.target : -1),
+  credit: t => Number(t.credit || 0),
+  state: t => t.claimable ? 0 : (t.accept_status === 'accepted' ? 1 : (t.locked ? 2 : (t.claimed ? 3 : 4))),
+};
+bindSortHeaders('taskTable', TASK_SORT_SPEC, () => renderTaskRows());
+
+function renderTaskRows() {
+  $('taskBody').innerHTML = applySort(taskList, 'taskTable', TASK_SORT_SPEC).map(t => {
       // 进度：current 可能缺失（0 或被上游省略）——用 ?? 兜底，避免渲染成 "undefined / N"
       const cur = t.current ?? 0, tgt = t.target ?? 0;
       const prog = tgt ? cur + ' / ' + tgt : (tgt === 0 && cur > 0 ? String(cur) : '—');
@@ -1355,12 +1548,6 @@ async function loadTasks() {
         '<td>' + badge + '</td>' +
         '<td class="acts">' + acted + '</td></tr>';
     }).join('');
-    st.hidden = true;
-    tb.hidden = false;
-  } catch (e) {
-    st.className = 'state err';
-    st.textContent = e.message;
-  }
 }
 
 $('taskBody').addEventListener('click', async ev => {
@@ -1903,13 +2090,31 @@ function usSortRows(rows, sort) {
 
 function usDimHead(dim) {
   const m = US_DIMS[dim] || US_DIMS.account;
-  return '<tr><th class="mark" aria-hidden="true"></th><th>' + esc(m.title) + '</th>' +
-    (m.withRealm ? '<th>域</th>' : '') +
-    '<th class="num">请求</th><th class="num">失败</th>' +
-    '<th class="num">Prompt</th><th class="num">Completion</th><th class="num">合计</th>' +
-    (m.withPerf ? '<th class="num">均延迟</th><th class="num">均速率</th>' : '') +
+  const th = (label, key, isNum) =>
+    '<th class="' + (isNum ? 'num ' : '') + 'sortable" data-sort="' + key + '">' +
+    esc(label) + '<span class="arr"></span></th>';
+  return '<tr><th class="mark" aria-hidden="true"></th>' + th(m.title, 'key') +
+    (m.withRealm ? th('域', 'realm') : '') +
+    th('请求', 'requests', 1) + th('失败', 'errors', 1) +
+    th('Prompt', 'prompt', 1) + th('Completion', 'completion', 1) + th('合计', 'total', 1) +
+    (m.withPerf ? th('均延迟', 'latency', 1) + th('均速率', 'rate', 1) : '') +
     '</tr>';
 }
+
+/* 用量维度表头排序（叠加在顶部「排序」下拉的结果之上：下拉定基调，表头可再调）。
+   thead 是动态重写的，但 bindSortHeaders 委托在不变的 table 元素上，依然有效。 */
+const US_DIM_SORT_SPEC = {
+  key: x => String(x.key || ''),
+  realm: x => String(x.realm || ''),
+  requests: x => num(x.requests),
+  errors: x => num(x.errors),
+  prompt: x => num(x.prompt_tokens),
+  completion: x => num(x.completion_tokens),
+  total: x => num(x.total_tokens),
+  latency: x => num(x.avg_latency_ms),
+  rate: x => num(x.avg_tokens_per_second),
+};
+bindSortHeaders('usDimTable', US_DIM_SORT_SPEC, () => renderUsageDim());
 
 /* usTabsHtml 维度切换按钮（带条数徽标）。整段 innerHTML 重写而不是逐个改 class：
    容器的 click 监听是委托式的，换掉子节点不会丢事件，代码也更短。 */
@@ -1926,13 +2131,14 @@ const US_DIM_TABS = [['account', '按账号'], ['model', '按模型'], ['realm',
 function renderUsageDim() {
   const d = usageData || {};
   const m = US_DIMS[usDim] || US_DIMS.account;
-  const rows = usSortRows(d[m.key] || [], usSort);
+  const rows = applySort(usSortRows(d[m.key] || [], usSort), 'usDimTable', US_DIM_SORT_SPEC);
   $('usDimTabs').innerHTML = usTabsHtml(US_DIM_TABS, usDim, {
     account: (d.by_account || []).length,
     model: (d.by_model || []).length,
     realm: (d.by_realm || []).length,
   });
   $('usDimHead').innerHTML = usDimHead(usDim);
+  paintSortHeaders('usDimTable');
   $('usDimBody').innerHTML = rows.map(x =>
     usRow(usDim === 'account' ? String(x.key || '').slice(0, 8) : x.key,
       usDim === 'account' ? (x.extra || '') : '',
@@ -1945,14 +2151,32 @@ function renderUsageDim() {
 
 /* 积分扣除：按账号 / 按模型两个维度共用一张表（同上，两个 box 合成一个）。 */
 function usCreditHead(dim) {
+  const th = (label, key) =>
+    '<th class="num sortable" data-sort="' + key + '">' + esc(label) + '<span class="arr"></span></th>';
+  const keyTh = (label) =>
+    '<th class="sortable" data-sort="key">' + esc(label) + '<span class="arr"></span></th>';
+  const cols = th('请求', 'requests') + th('扣除积分', 'credits') +
+    th('有效样本 Token', 'ctokens') + th('积分 / 1M Token', 'ratio') + th('缓存命中率', 'cache');
   return dim === 'model'
-    ? '<tr><th class="mark" aria-hidden="true"></th><th>模型</th><th>积分倍率</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
-      '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>'
-    : '<tr><th class="mark" aria-hidden="true"></th><th>账号</th>' +
-      '<th class="num">请求</th><th class="num">扣除积分</th>' +
-      '<th class="num">有效样本 Token</th><th class="num">积分 / 1M Token</th><th class="num">缓存命中率</th></tr>';
+    ? '<tr><th class="mark" aria-hidden="true"></th>' + keyTh('模型') +
+      '<th class="sortable" data-sort="rate">积分倍率<span class="arr"></span></th>' + cols + '</tr>'
+    : '<tr><th class="mark" aria-hidden="true"></th>' + keyTh('账号') + cols + '</tr>';
 }
+
+/* 积分扣除表头排序。缓存命中率排序用比值（无样本 -1 沉底）；倍率是字符串数字。 */
+const US_CREDIT_SORT_SPEC = {
+  key: r => String(r.key || ''),
+  rate: r => parseFloat(r.rate) || 0,
+  requests: r => Number(r.requests) || 0,
+  credits: r => Number(r.credits) || 0,
+  ctokens: r => Number(r.credit_tokens) || 0,
+  ratio: r => Number(r.credits_per_1m_tokens) || 0,
+  cache: r => {
+    const h = Number(r.cache_hit_tokens || 0), m = Number(r.cache_miss_tokens || 0);
+    return h + m ? h / (h + m) : -1;
+  },
+};
+bindSortHeaders('usCreditTable', US_CREDIT_SORT_SPEC, () => renderCreditDim());
 
 /* 缓存命中率（issue #92）：颜色即健康度——≥90% 绿 / 80–90% 黄 / <80% 红，
    样本不足灰。title 带命中/未命中绝对量，供逐项核对。 */
@@ -1968,9 +2192,10 @@ function cacheRateCell(hit, miss) {
 function renderCreditDim() {
   const d = usageData || {};
   $('usCreditHead').innerHTML = usCreditHead(usCreditDim);
+  paintSortHeaders('usCreditTable');
   const empty = '暂无积分扣除记录；升级前仅含 Token 的历史不会伪造积分。';
   if (usCreditDim === 'model') {
-    const models = d.credit_by_model || [];
+    const models = applySort(d.credit_by_model || [], 'usCreditTable', US_CREDIT_SORT_SPEC);
     $('usCreditBody').innerHTML = models.map(row =>
       '<tr>' +
         '<td class="mark" aria-hidden="true"></td>' +
@@ -1984,7 +2209,7 @@ function renderCreditDim() {
       '</tr>'
     ).join('') || '<tr><td colspan="8" class="empty">' + empty + '</td></tr>';
   } else {
-    const accounts = d.credit_by_account || [];
+    const accounts = applySort(d.credit_by_account || [], 'usCreditTable', US_CREDIT_SORT_SPEC);
     $('usCreditBody').innerHTML = accounts.map(row => {
       const uid = String(row.key || '');
       const account = row.nickname || uid.slice(0, 8) || '—';
@@ -2788,6 +3013,25 @@ function expDaysLeft(dateStr, today) {
   return Math.round((new Date(dateStr + 'T00:00:00') - today) / 86400000);
 }
 
+// expSetSummary 卡片头部的到期预警简介（卡片默认折叠，预警不能随之藏起来）：
+// 「N 个账号 7 天内到期 · 合计 X 积分 · 最早 N 天后」，≤3 天红 / ≤7 天琥珀 / 无近期绿。
+// entries: [{days, total7d}]（days=该账号最早到期批距今天数，total7d=7 天内合计作废量）。
+function expSetSummary(entries) {
+  const el = $('expSummary');
+  if (!el) return;
+  const hot = entries.filter(e => e.days <= 7 && e.total7d > 0);
+  if (!hot.length) {
+    el.className = 'exp-sum ok';
+    el.textContent = entries.length ? '7 天内无到期' : '';
+    return;
+  }
+  const sum = hot.reduce((s, e) => s + e.total7d, 0);
+  const minD = Math.min.apply(null, hot.map(e => e.days));
+  const dayWord = minD === 0 ? '今天到期' : minD === 1 ? '明天到期' : minD + ' 天后到期';
+  el.className = 'exp-sum ' + (minD <= 3 ? 'bad' : 'warn');
+  el.textContent = hot.length + ' 个账号 7 天内到期 · 合计 ' + fmtTok(sum) + ' · 最早 ' + dayWord;
+}
+
 function renderExpiry(d) {
   const list = (d.accounts || []);
   const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -2852,8 +3096,17 @@ function renderExpiry(d) {
   // 数据新鲜度透明化：走缓存时标注年龄，免得把旧数据误当实时。
   const ageMin = lastPackages ? Math.floor((Date.now() - lastPackagesAt) / 60000) : 0;
   $('expNote').textContent = (lastPackagesAt && ageMin > 0)
-    ? list.length + ' 个账号 · ' + ageMin + ' 分钟前的数据，可点「检查」刷新'
-    : list.length + ' 个账号 · 实时查询上游';
+    ? list.length + ' 个账号 · ' + ageMin + ' 分钟前的数据，可点「检查」刷新'    : list.length + ' 个账号 · 实时查询上游';
+  // 头部预警简介（明细版：能拿到全部批次，7 天合计是精确值）。
+  expSetSummary(list.map(a => {
+    if (a.error) return { days: Infinity, total7d: 0 };
+    const bs = expBatches(a.packages).filter(b => expDaysLeft(b.date, today) >= 0);
+    if (!bs.length) return { days: Infinity, total7d: 0 };
+    return {
+      days: expDaysLeft(bs[0].date, today),
+      total7d: bs.filter(b => expDaysLeft(b.date, today) <= 7).reduce((s, b) => s + b.remain, 0),
+    };
+  }));
   $('expBox').hidden = false;
 }
 
@@ -2905,6 +3158,12 @@ function renderExpirySnapshot(d) {
   }).join('');
   $('expList').innerHTML = rows || '<div class="empty">没有账号</div>';
   $('expNote').textContent = list.length + ' 个账号 · 快照（来自本地状态，点「检查」拉实时明细）';
+  // 头部预警简介（快照版：只有最早一批，7 天合计按下限算）。
+  expSetSummary(keyed.map(({ a, ms }) => {
+    if (!ms || !a.credits_earliest_remaining) return { days: Infinity, total7d: 0 };
+    const days = Math.max(0, Math.ceil((ms - today.getTime()) / 86400000));
+    return { days, total7d: days <= 7 ? Number(a.credits_earliest_remaining || 0) : 0 };
+  }));
   $('expBox').hidden = false;
 }
 
@@ -2928,7 +3187,24 @@ async function loadExpiry(force) {
   expFetching = false;
 }
 
-if ($('btnExp')) $('btnExp').onclick = () => loadExpiry(true);
+// 到期提醒默认折叠（账号多时整列会把首页拉得很长）：每次进页面一律收起，
+// 「展开/收起」只在当前会话内有效、不持久化；点「检查」自动展开（不然看不到结果）。
+function expSetCollapsed(c) {
+  if (!$('expBox')) return;
+  $('expBox').classList.toggle('collapsed', c);
+  if ($('btnExpToggle')) $('btnExpToggle').textContent = c ? '展开' : '收起';
+}
+if ($('expBox')) {
+  expSetCollapsed(true);
+  if ($('btnExpToggle')) $('btnExpToggle').onclick = () => {
+    expSetCollapsed(!$('expBox').classList.contains('collapsed') ? true : false);
+  };
+}
+
+if ($('btnExp')) $('btnExp').onclick = () => {
+  expSetCollapsed(false);
+  loadExpiry(true);
+};
 
 // 「刷新」始终实时查（显式 force，不依赖事件对象真值）
 if ($('btnPk')) $('btnPk').onclick = () => loadPackages(true);

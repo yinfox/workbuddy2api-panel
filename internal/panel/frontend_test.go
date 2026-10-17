@@ -856,7 +856,7 @@ func TestAppJSExpirySnapshotRenders(t *testing.T) {
 	script := `const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const start = src.indexOf('function renderExpirySnapshot');
+const start = src.indexOf('function expSetSummary'); // 含头部预警简介 helper（renderExpirySnapshot 依赖）
 const end = src.indexOf('async function loadExpiry');
 if (start < 0 || end < 0 || end < start) throw new Error('expiry snapshot region not found');
 const sinks = {};
