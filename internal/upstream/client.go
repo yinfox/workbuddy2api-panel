@@ -126,8 +126,10 @@ var sessionDeadMarkers = []string{"Offline user session not found", "12153"}
 //
 // 定位：这类错误是**账号本身状态**决定的本机故障，不是请求格式、不是临时限流、
 // 也不是内容误报——继续重试只会反复刷上游风控/配额检查，必须把该账号冷却轮换。
-//   - "request illegal"（code 11140）→ 上游 auth/auth_forbidden，账号级授权风控，
-//     需重新 OAuth 登录才能恢复，短冷却只能阻止继续送死。
+//   - "request illegal" + code 11140 → 上游 auth/auth_forbidden，账号级授权风控，
+//     需重新 OAuth 登录才能恢复，短冷却只能阻止继续送死。同一 msg 配 code 11-128
+//     是请求级内容/WAF 拦截（displayMsg "Request blocked. Please send it again"），
+//     由 Classify 按结构化 code 分野改归 ErrContentBlocked，不罚账号。
 //   - code 14017（"trial not activated" / "The trial version is not yet activated"）→
 //     上游 quota/quota_not_activated，register 未完成的试用未激活账号，同样账号级。
 //
@@ -508,9 +510,18 @@ func Classify(status int, body string) ErrKind {
 		}
 	}
 	for _, m := range accountFaultMarkers {
-		if strings.Contains(lower, strings.ToLower(m)) || strings.Contains(body, m) {
-			return ErrAccountFault
+		if !strings.Contains(lower, strings.ToLower(m)) && !strings.Contains(body, m) {
+			continue
 		}
+		// "request illegal" 必须按结构化 code 分野：
+		//   - code 11140 → auth_forbidden 账号级授权风控，归 ErrAccountFault（硬禁用）；
+		//   - code 11-128（displayMsg "Request blocked. Please send it again / 请求被拦截，
+		//     请重新发送"）→ 请求级内容/WAF 拦截，是逐请求误报而非账号封禁，
+		//     归 ErrContentBlocked（不罚账号，降级重试）。
+		if m == "request illegal" && !hasBusinessCode(body, "11140") {
+			return ErrContentBlocked
+		}
+		return ErrAccountFault
 	}
 	// 14018 是明确的账号积分耗尽业务码。它必须先于通用 429 兜底，否则会被误判为
 	// 可自愈的软限流并在全池冷却时反复兜底选中（issue #175）。仅按结构化 code

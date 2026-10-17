@@ -89,6 +89,10 @@ func TestClassify(t *testing.T) {
 		// 落到 status==429 兜底会误归 soft_rate，账号级故障等不来自愈。
 		{429, `{"code":14017,"msg":"trial not activated"}`, ErrAccountFault},
 		{429, `{"error":{"data":{"code":11140,"msg":"request illegal"}}}`, ErrAccountFault},
+		{403, `{"code":11140,"msg":"request illegal"}`, ErrAccountFault},
+		// 11-128 "request illegal"（displayMsg "Request blocked. Please send it again"）
+		// 是请求级内容/WAF 拦截，非账号封禁：归内容误报，不得硬禁用账号。
+		{400, `{"code":"11-128","msg":"request illegal","displayMsg":{"en":"Request blocked. Please send it again"}}`, ErrContentBlocked},
 		// Issue #175：14018 明确表示账号积分耗尽，即使 HTTP 状态是 429 也必须
 		// 走硬积分冷却；仅有相同文案而无该业务码的普通 429 仍保持软限流。
 		{429, `{"code":14018,"msg":"Credits exhausted"}`, ErrHardCredit},
