@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
@@ -90,11 +89,10 @@ func (p *Panel) importCockpit(w http.ResponseWriter, r *http.Request) {
 		// 按 domain 推断 realm：workbuddy.ai 家族 → global，否则 cn。
 		realm := auth.ResolveRealm("", acc.Domain)
 
-		// cockpit tools 的 expires_at 为毫秒时间戳，转为秒。
-		expiresAt := acc.ExpiresAt / 1000
-		if expiresAt <= 0 {
-			expiresAt = time.Now().Add(365 * 24 * time.Hour).Unix()
-		}
+		// expires_at 兼容秒与毫秒；未提供（<=0）保持 0，让首次使用或保活刷新补回
+		// 真实到期时间，不再伪造一年后到期导致过期 accessToken 长期跳过预刷新
+		// （回搬上游 v1.15.1）。
+		expiresAt := auth.NormalizeExpiresAt(acc.ExpiresAt)
 
 		nickname := acc.Nickname
 		if strings.TrimSpace(nickname) == "" {

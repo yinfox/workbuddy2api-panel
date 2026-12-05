@@ -3,10 +3,8 @@
 package upstream
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -43,21 +41,9 @@ type TravelState struct {
 
 // growthJSON 发 growth 域请求并解信封；body 为 nil 时不带请求体。
 // 错误语义与 doJSON 一致：HTTP 非 2xx / 业务 code != 0 → *Error。
+// growthJSON 复用 billingDo：同享 401 按需刷新+原位重发一次的自愈语义（回搬上游 v1.15.1）。
 func (c *Client) growthJSON(a *auth.Auth, method, path string, body any) (json.RawMessage, error) {
-	var rdr io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		rdr = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequest(method, c.chatBase(a)+path, rdr)
-	if err != nil {
-		return nil, err
-	}
-	c.BillingHeaders(req, a)
-	return c.doJSON(req)
+	return c.billingDo(a, method, c.chatBase(a)+path, body)
 }
 
 // TravelStatus 查询猫猫旅行状态。

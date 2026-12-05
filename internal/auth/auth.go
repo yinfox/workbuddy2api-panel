@@ -216,6 +216,20 @@ func isGlobalDomain(d string) bool {
 	return d == "workbuddy.ai" || strings.HasSuffix(d, ".workbuddy.ai")
 }
 
+// NormalizeExpiresAt 把凭证里的到期时间统一成 Unix 秒（回搬上游 v1.15.1）：
+//   - <= 0 归一为 0（未知/未提供到期时间，NeedsRefresh 判为需要刷新以补齐真实值）；
+//   - > 1e11 按毫秒算（官方客户端 calculateExpiresAt 存毫秒，网关自己写秒；
+//     1e11 秒是公元 5138 年，1e11 毫秒是 1973 年，不会混）。
+func NormalizeExpiresAt(v int64) int64 {
+	if v <= 0 {
+		return 0
+	}
+	if v > 1e11 {
+		return v / 1000
+	}
+	return v
+}
+
 // NeedsRefresh 报告 token 是否将在 within 内过期（或已过期/无 expiry）。
 func (a *Auth) NeedsRefresh(within time.Duration) bool {
 	a.mu.Lock()
@@ -300,6 +314,9 @@ func Parse(raw []byte) (*Auth, error) {
 	if strings.TrimSpace(a.AccessToken) == "" {
 		return nil, fmt.Errorf("parse_error: missing accessToken")
 	}
+	// 到期时间归一化：官方客户端落盘毫秒，网关写秒，原样当秒读会让
+	// NeedsRefresh 永假（永不主动刷新），令牌真到期后只剩 401。
+	a.ExpiresAt = NormalizeExpiresAt(a.ExpiresAt)
 	return &a, nil
 }
 

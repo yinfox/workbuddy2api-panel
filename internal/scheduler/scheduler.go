@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -579,6 +580,7 @@ func (s *Scheduler) checkActivityStreak(a *auth.Auth) bool {
 // 刷新成功 → ClearSessionDead 清计数（错误判定的账号有复活路径）。
 func (s *Scheduler) RunKeepaliveNow() {
 	includeDisabled := s.includeDisabledInTasks()
+	first := true
 	for _, st := range s.cfg.Pool.List() {
 		if st.Disabled && !includeDisabled {
 			continue
@@ -587,7 +589,19 @@ func (s *Scheduler) RunKeepaliveNow() {
 		if a == nil || a.RefreshTokenValue() == "" {
 			continue
 		}
-		if err := s.cfg.Upstream.RefreshToken(a); err != nil {
+		// 逐号随机间隔：全池整点并发刷会撞上游 429（实测 22:00 全量 4 秒内打完
+		// 大面积 Too Many Requests），摊开到 3–10s/号平滑出流。
+		if !first {
+			time.Sleep(keepaliveJitter())
+		}
+		first = false
+		err := s.cfg.Upstream.RefreshToken(a)
+		if err != nil && isSoftRateErr(err) {
+			// 429 软限流：退避 20–50s 后补一次，仍失败才按原错误处理。
+			time.Sleep(20*time.Second + keepaliveJitter()*3)
+			err = s.cfg.Upstream.RefreshToken(a)
+		}
+		if err != nil {
 			log.Printf("keepalive %s: %v", logfmt.Label(st.UID, st.Nickname), err)
 			var ue *upstream.Error
 			if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !st.Disabled {
@@ -602,6 +616,16 @@ func (s *Scheduler) RunKeepaliveNow() {
 			log.Printf("keepalive %s save: %v", logfmt.Label(st.UID, st.Nickname), err)
 		}
 	}
+}
+
+// keepaliveJitter 3–10s 随机间隔（keepalive 逐号节流用）。
+func keepaliveJitter() time.Duration {
+	return 3*time.Second + time.Duration(rand.Int63n(int64(7*time.Second)))
+}
+
+func isSoftRateErr(err error) bool {
+	var ue *upstream.Error
+	return errors.As(err, &ue) && ue.Kind == upstream.ErrSoftRate
 }
 
 // RunBalanceRefreshNow 并发查询余额并更新池内 credits。
@@ -624,16 +648,25 @@ func (s *Scheduler) RunBalanceRefreshNow() {
 			continue
 		}
 		wg.Add(1)
-		go func(a *auth.Auth, uid string) {
+		go func(a *auth.Auth, uid string, disabled bool) {
 			defer wg.Done()
 			remain, total, expiring, earliestAt, earliestRemaining, err := s.cfg.Upstream.UserResourceDetailedWithExpiry(a, expiringSoon)
 			if err != nil {
 				log.Printf("balance %s: %v", logfmt.Label(uid, a.Nickname), err)
+				// 余额刷新透出 12153（401 自愈刷新发现 refresh token 已吊销）时，
+				// 与保活同口径按连续计数禁用（回搬上游 v1.15.1）。
+				var ue *upstream.Error
+				if errors.As(err, &ue) && ue.Kind == upstream.ErrSessionDead && !disabled {
+					if s.cfg.Pool.NoteSessionDead(uid) {
+						log.Printf("balance %s: 连续 %d 次 12153 session dead — 禁用", logfmt.Label(uid, a.Nickname), pool.SessionDeadThreshold())
+					}
+				}
 				return
 			}
+			s.cfg.Pool.ClearSessionDead(uid)
 			s.cfg.Pool.ReenableIfCredits(uid, remain, total)
 			s.cfg.Pool.SetCreditsDetailed(uid, remain, total, expiring, earliestAt, earliestRemaining)
-		}(a, st.UID)
+		}(a, st.UID, st.Disabled)
 	}
 	wg.Wait()
 }

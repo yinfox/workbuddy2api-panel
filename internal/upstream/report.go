@@ -24,7 +24,16 @@ const reportPath = "/v2/report"
 // billingJSON 发 billing 域（billingBase，codebuddy.cn）请求并解信封；body 为 nil 时不带请求体。
 // 与 travel.go 的 growthJSON 对称（growth 域走 chatBase + BillingHeaders；billing 域走 billingBase）。
 // report/checkin 等 billing 端点共用：请求头统一 BillingHeaders，信封与错误语义同 doJSON。
+//
+// 401 自愈（回搬上游 v1.15.1）：撞非 12153 的 HTTP 401（APISIX 拦截提前失效的 accessToken）
+// 时按需单飞刷新一次并原位重发一次；刷新返回 12153 时透出 ErrSessionDead 供调度器
+// 按连续计数禁用（对齐保活语义）。
 func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.RawMessage, error) {
+	return c.billingDo(a, method, c.billingBase(a)+path, body)
+}
+
+// billingDo billing/growth 两域共用的请求+401 自愈实现（请求头统一 BillingHeaders）。
+func (c *Client) billingDo(a *auth.Auth, method, endpoint string, body any) (json.RawMessage, error) {
 	var rdr io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -33,12 +42,39 @@ func (c *Client) billingJSON(a *auth.Auth, method, path string, body any) (json.
 		}
 		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequest(method, c.billingBase(a)+path, rdr)
+	req, err := http.NewRequest(method, endpoint, rdr)
 	if err != nil {
 		return nil, err
 	}
 	c.BillingHeaders(req, a)
-	return c.doJSON(req)
+	usedToken := bearerToken(req)
+	data, err := c.doJSON(req)
+	if err == nil || !IsRefreshableError(err) {
+		return data, err
+	}
+	ok, rferr := c.RefreshAfter401(a, usedToken)
+	if !ok {
+		if rferr != nil {
+			// 刷新失败（含 12153 session dead）：透出刷新错误，比原 401 更有诊断价值。
+			return nil, rferr
+		}
+		return nil, err
+	}
+	// 刷新成功：重建请求（body 需重新 marshal 读流）原位重发一次。
+	rdr2 := io.Reader(nil)
+	if body != nil {
+		raw, merr := json.Marshal(body)
+		if merr != nil {
+			return nil, merr
+		}
+		rdr2 = bytes.NewReader(raw)
+	}
+	req2, err := http.NewRequest(method, endpoint, rdr2)
+	if err != nil {
+		return nil, err
+	}
+	c.BillingHeaders(req2, a)
+	return c.doJSON(req2)
 }
 
 // billingMeterJSON 仅对 /billing/meter 族端点（get-user-resource / daily-checkin）

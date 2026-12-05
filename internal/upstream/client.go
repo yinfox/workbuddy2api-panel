@@ -677,6 +677,14 @@ type Client struct {
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
 
+	// refreshMu/refresh401Fail/refresh401Saved 401 按需刷新（RefreshAfter401）的
+	// 短负缓存与落盘去重：同账号多路并发请求前后脚撞 401 时，首个刷新失败且
+	// RefreshToken 未变则在负缓存窗口内不再重复打 /token/refresh；刷新成功后
+	// 多路唤醒只原子落盘一次。回搬自上游 v1.15.1（yreidev dfb7deb）。
+	refreshMu       sync.Mutex
+	refresh401Fail  map[string]refresh401FailEntry
+	refresh401Saved map[string]string
+
 	ChatBaseCN    string
 	BillingBaseCN string
 	// WebBaseCN 官网（workbuddy.cn）域：部分「任务领奖」类接口只在此域提供
@@ -999,6 +1007,123 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 	return nil
 }
 
+// refreshAfter401Cooldown 收到 401 触发按需刷新失败后的短负缓存窗口：
+// 同账号多路并发请求（积分三路并发、模型目录探测等）前后脚收到 401 时，
+// 若首个刷新已失败且 RefreshToken 未变，窗口内不再重复打 /token/refresh。
+// 直接调 RefreshToken（保活、临近过期预刷新）不受此窗口限制。
+var refreshAfter401Cooldown = 30 * time.Second
+
+type refresh401FailEntry struct {
+	rt    string
+	until time.Time
+	err   error
+}
+
+func refreshKey(a *auth.Auth) string {
+	if a.UID != "" {
+		return a.UID
+	}
+	// 无 UID 的临时 auth：退化为按对象指针去重，仍保证同一对象串行。
+	return fmt.Sprintf("%p", a)
+}
+
+// IsRefreshable401 报告上游响应是否为可通过刷新令牌恢复的 HTTP 401
+// （如 APISIX 网关拦截过期/失效 accessToken 返回的 401 HTML，不含 12153 会话终态）。
+func IsRefreshable401(status int, body string) bool {
+	return status == http.StatusUnauthorized && Classify(status, body) != ErrSessionDead
+}
+
+// IsRefreshableError 报告 err 是否为可通过刷新令牌恢复的 *Error（HTTP 401 且非 12153）。
+func IsRefreshableError(err error) bool {
+	var ue *Error
+	return errors.As(err, &ue) && ue.Status == http.StatusUnauthorized && ue.Kind != ErrSessionDead
+}
+
+func bearerToken(req *http.Request) string {
+	const prefix = "Bearer "
+	if v := req.Header.Get("Authorization"); strings.HasPrefix(v, prefix) {
+		return strings.TrimSpace(v[len(prefix):])
+	}
+	return ""
+}
+
+// RefreshAfter401 在出站请求撞上非 12153 的 HTTP 401 后按需刷新 accessToken（对齐官方客户端
+// OpenAI SDK auth retry 与请求框架 AuthRefreshHttpInterceptor 的 401 刷新重发语义，
+// 回搬自上游 v1.15.1 yreidev dfb7deb）：
+//   - 无 RefreshToken 时返回 (false, nil)，不发请求；
+//   - 若并发请求已完成刷新（当前 AccessToken 与本次 401 所用的 usedToken 不同），直接返回 (true, nil)；
+//   - 同一 RefreshToken 刚在 refreshAfter401Cooldown 内按需刷新失败过时，直接复用上次错误；
+//   - 刷新成功且设了 FilePath 时原子落盘（同新 token 多路并发唤醒只落盘一次），返回 (true, nil)。
+//
+// 返回的 error 多为刷新接口透出的 *Error：Kind==ErrSessionDead（12153 refresh token
+// revoked）时调用方应把账号按会话失效处理（禁用/计数），不再重试。
+func (c *Client) RefreshAfter401(a *auth.Auth, usedToken string) (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	rtBefore := strings.TrimSpace(a.RefreshTokenValue())
+	if rtBefore == "" {
+		return false, nil
+	}
+	used := strings.TrimSpace(usedToken)
+	if cur := strings.TrimSpace(a.AccessTokenValue()); cur != "" && used != "" && cur != used {
+		return true, nil
+	}
+	key := refreshKey(a)
+	now := time.Now()
+	c.refreshMu.Lock()
+	if fail, ok := c.refresh401Fail[key]; ok {
+		if fail.rt == rtBefore && now.Before(fail.until) {
+			c.refreshMu.Unlock()
+			return false, fail.err
+		}
+		delete(c.refresh401Fail, key)
+	}
+	c.refreshMu.Unlock()
+
+	if err := c.RefreshToken(a); err != nil {
+		if refreshAfter401Cooldown > 0 {
+			c.refreshMu.Lock()
+			if c.refresh401Fail == nil {
+				c.refresh401Fail = make(map[string]refresh401FailEntry)
+			}
+			if strings.TrimSpace(a.RefreshTokenValue()) == rtBefore {
+				c.refresh401Fail[key] = refresh401FailEntry{
+					rt:    rtBefore,
+					until: time.Now().Add(refreshAfter401Cooldown),
+					err:   err,
+				}
+			}
+			c.refreshMu.Unlock()
+		}
+		return false, err
+	}
+
+	curAT := strings.TrimSpace(a.AccessTokenValue())
+	needSave := false
+	c.refreshMu.Lock()
+	delete(c.refresh401Fail, key)
+	if a.FilePath != "" && curAT != "" && c.refresh401Saved[key] != curAT {
+		if c.refresh401Saved == nil {
+			c.refresh401Saved = make(map[string]string)
+		}
+		c.refresh401Saved[key] = curAT
+		needSave = true
+	}
+	c.refreshMu.Unlock()
+	if needSave {
+		if serr := a.SaveAtomic(); serr != nil {
+			c.refreshMu.Lock()
+			if c.refresh401Saved[key] == curAT {
+				delete(c.refresh401Saved, key)
+			}
+			c.refreshMu.Unlock()
+			log.Printf("ERR: [upstream] refresh_after_401 acct=%s: save auth failed: %v", logfmt.Label(a.UID, a.Nickname), serr)
+		}
+	}
+	return true, nil
+}
+
 // ChatStream 发 chat 请求并返回原始 SSE body 流（调用方负责 Close）。
 // 等价于 ChatStreamContext(context.Background(), ...)：不带调用方取消语义。
 // 需要客户端断开联动的调用方用 ChatStreamContext 传入请求 ctx。
@@ -1038,12 +1163,18 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	// 循环本身各分支必 return——无循环尾兜底代码（此前外层 var cancel 从未赋值 +
 	// 尾部不可达 cancel() 是潜伏 nil-panic，已删；chatPaths 恒非空由构造保证）。
 	for _, path := range c.chatPaths(a) {
+		// 401 自愈重试（回搬上游 v1.15.1）：撞非 12153 的 HTTP 401（APISIX 拦截提前失效的
+		// accessToken）时按需单飞刷新一次并原位重发一次；刷新成功后续走正常路径，
+		// 刷新返回 12153 则把 ErrSessionDead 透出给 handler 当场禁用换号。
+		retried401 := false
+	chatAttempt:
 		endpoint := c.chatBase(a) + path
 		req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(prepared))
 		if err != nil {
 			return nil, 0, nil, err
 		}
 		c.ChatHeaders(req, a, clientIP, meta)
+		usedToken := bearerToken(req)
 		// 从调用方 ctx 派生：保留取消传播（父 ctx 取消 → 本 ctx 取消），
 		// 同时 monitorBody.Close 仍能独立 cancel 本分支（空闲掐流）。
 		reqCtx, cancel := context.WithCancel(ctx)
@@ -1071,6 +1202,25 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 			kind := Classify(resp.StatusCode, string(raw))
 			log.Printf("WARN: [upstream] chat_stream acct=%s: upstream %d %s body=%s",
 				logfmt.Label(a.UID, a.Nickname), resp.StatusCode, kind, truncate(string(raw), 200))
+			// 非 12153 的 401 → 按需刷新 + 原位重发一次（每 path 最多一次）。
+			if !retried401 && IsRefreshable401(resp.StatusCode, string(raw)) {
+				retried401 = true
+				ok, rferr := c.RefreshAfter401(a, usedToken)
+				if ok {
+					log.Printf("WARN: [upstream] chat_stream acct=%s: 401 → token refreshed, retrying once", logfmt.Label(a.UID, a.Nickname))
+					goto chatAttempt
+				}
+				if rferr != nil {
+					var ue *Error
+					if errors.As(rferr, &ue) {
+						// 刷新失败（含 12153 session dead）：透传给 handler 按会话失效/账号故障处置。
+						log.Printf("WARN: [upstream] chat_stream acct=%s: 401 → refresh failed (%s), surfacing to handler",
+							logfmt.Label(a.UID, a.Nickname), ue.Kind)
+						return nil, ue.Status, raw, ue
+					}
+					log.Printf("WARN: [upstream] chat_stream acct=%s: refresh after 401: %v", logfmt.Label(a.UID, a.Nickname), rferr)
+				}
+			}
 			// ≥400 直接返回（#119 后 global 单路径 /v2，chat 层无 fallback 链）。
 			// 分类一次、随 Kind 信封返回（含 Retry-After 头解析）：
 			// ErrNone 是防御分支（≥400 不应产生 None），返回原文让 handler 兜底。
