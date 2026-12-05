@@ -213,6 +213,24 @@ type Config struct {
 		GCInterval string `json:"gc_interval"` // 会话 GC 周期，默认 "5m"
 	} `json:"session_sticky"`
 
+	// Alerts 运行期告警（面板顶部横幅 + 可选 webhook）。
+	//
+	// 为什么需要：12153（refresh token 被上游撤销）会**成片**出现——上游一次清号，
+	// 池子里一批账号同时失效，表现为客户端成片 503。单发 12153 属常态（网络抖动、
+	// 刷新竞态），成片才是必须人工介入的事件；时间窗计数是区分二者的最简判据。
+	// 阈值 3 次/小时与 pool 的「连续 3 次 12153 才禁用」口径一致。
+	Alerts struct {
+		// Enabled 总开关，缺省 true（横幅只读，不改任何行为；关掉则完全不记录时间线）。
+		Enabled bool `json:"enabled"`
+		// SessionBurstThreshold 窗口内 12153 达此次数即激活告警，默认 3；<=0 回落默认。
+		SessionBurstThreshold int `json:"session_burst_threshold"`
+		// SessionBurstWindow 滑动窗口，默认 "1h"；空值回落默认，非法值 fail fast。
+		SessionBurstWindow string `json:"session_burst_window"`
+		// WebhookURL 激活边沿推送地址（空 = 只挂横幅不发通知）。
+		// 企微/钉钉群机器人地址自动识别为文本消息格式，其余按通用 JSON 推送。
+		WebhookURL string `json:"webhook_url"`
+	} `json:"alerts"`
+
 	// 解析后
 	SoftRateDur            time.Duration `json:"-"`
 	SoftRateMaxDur         time.Duration `json:"-"`
@@ -228,6 +246,8 @@ type Config struct {
 	CostExploreIntervalDur time.Duration `json:"-"`
 	// ServerReadTimeoutDur 解析后的入站请求读取上限（issue #100）；0 = 不限制。
 	ServerReadTimeoutDur time.Duration `json:"-"`
+	// SessionBurstWindowDur 解析后的告警滑动窗口（alerts.session_burst_window）。
+	SessionBurstWindowDur time.Duration `json:"-"`
 }
 
 // Default 默认配置。
@@ -293,6 +313,11 @@ func Default() *Config {
 	c.SessionSticky.Enabled = true
 	c.SessionSticky.TTL = "30m"
 	c.SessionSticky.GCInterval = "5m"
+	// 告警缺省开启：横幅只读不改行为，默认让人看得见比默认沉默安全。
+	// 阈值 3 次/小时对齐 pool 的「连续 3 次 12153 禁用」口径。
+	c.Alerts.Enabled = true
+	c.Alerts.SessionBurstThreshold = 3
+	c.Alerts.SessionBurstWindow = "1h"
 	return c
 }
 
@@ -527,6 +552,22 @@ func (c *Config) normalize() error {
 	if c.Pool.CreditFloor < 0 {
 		c.Pool.CreditFloor = 0
 	}
+	// 告警窗口：空值回落默认 1h；非法值 fail fast（拼写错误静默兜底会让人以为
+	// 阈值生效了其实没有）。负值同非法。
+	if c.Alerts.SessionBurstWindow == "" {
+		c.Alerts.SessionBurstWindow = "1h"
+	}
+	if c.SessionBurstWindowDur, err = time.ParseDuration(c.Alerts.SessionBurstWindow); err != nil {
+		return fmt.Errorf("alerts.session_burst_window: %w", err)
+	}
+	if c.SessionBurstWindowDur <= 0 {
+		return fmt.Errorf("alerts.session_burst_window: 需为正时长，得到 %q", c.Alerts.SessionBurstWindow)
+	}
+	// 告警阈值：<=0 回落默认 3（与 breaker_threshold 同风格）。
+	if c.Alerts.SessionBurstThreshold <= 0 {
+		c.Alerts.SessionBurstThreshold = 3
+	}
+	c.Alerts.WebhookURL = strings.TrimSpace(c.Alerts.WebhookURL)
 	if c.Pool.BreakerThreshold <= 0 {
 		c.Pool.BreakerThreshold = 3
 	}

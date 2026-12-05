@@ -253,6 +253,9 @@ func (p *Panel) overview(w http.ResponseWriter, r *http.Request) {
 		// model_locks 模型级限流全清单（哪些模型不能用、锁了几个号、还要锁多久）：
 		// 与 accounts 的账号池视图互补，前端「模型锁池」表直接渲染。无锁时为 null。
 		"model_locks": p.cfg.Pool.ModelLockView(),
+		// alerts 运行期告警（当前只有 12153 成片失效一类）：前端据此在顶部挂横幅。
+		// 未注入告警时间线时为零值快照（active=false，前端不渲染），零回归。
+		"alerts": p.cfg.Pool.Alerts(),
 	})
 }
 

@@ -36,6 +36,12 @@ func (p *Pool) NoteSessionDead(uid string) bool {
 	if !ok {
 		return false
 	}
+	// 告警时间线：**每一次** 12153 都记（不只达到阈值那次）——阈值判定在 Tracker 内做，
+	// 这里只负责喂事件。成片失效（上游清号）与单发抖动在时间线上一眼可分。
+	// tracker 自带互斥且不回调 Pool，持池锁下调用安全（无锁序环）。
+	if p.alertTracker != nil {
+		p.alertTracker.Record(logfmt.Label(e.a.UID, e.a.Nickname))
+	}
 	e.sessionDeadFails++
 	if e.sessionDeadFails < sessionDeadThreshold {
 		return false

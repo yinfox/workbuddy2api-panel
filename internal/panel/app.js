@@ -632,6 +632,35 @@ function renderModelLocks(rows) {
   }
 }
 
+// alertDismissedAt 已确认过的告警事件标识（最后一次事件的 last_at）。
+// 只存内存、不落 localStorage：告警是故障态提示，刷新页面重新出现是合理行为；
+// 同一事件点过「知道了」就不再每 5 秒轮询刷回来，但**新事件**（last_at 变化）
+// 会立刻重新显示——这才是运维真正需要的那一次提醒。
+let alertDismissedAt = '';
+
+function renderAlert(a) {
+  const box = $('alertBanner');
+  if (!box) return;
+  const active = !!(a && a.active);
+  if (!active) { box.hidden = true; alertDismissedAt = ''; return; }
+  const key = (a.last_at || '') + '#' + (a.count || 0);
+  if (alertDismissedAt && alertDismissedAt === key) { box.hidden = true; return; }
+  $('alertMsg').textContent = a.message || '上游登录态正在批量失效（12153）';
+  const parts = [];
+  if (a.count) parts.push(a.count + ' 次 / ' + (a.window_sec ? Math.round(a.window_sec / 60) : '?') + ' 分钟内（阈值 ' + a.threshold + '）');
+  if (a.latest) parts.push('最近：' + a.latest);
+  $('alertDetail').textContent = parts.join(' · ');
+  box.hidden = false;
+}
+
+if ($('btnAlertDismiss')) {
+  $('btnAlertDismiss').onclick = () => {
+    const a = overviewData && overviewData.alerts;
+    if (a) alertDismissedAt = (a.last_at || '') + '#' + (a.count || 0);
+    $('alertBanner').hidden = true;
+  };
+}
+
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
@@ -657,6 +686,7 @@ async function loadOverview(quiet) {
     $('subMeta').textContent = '运行 ' + (up >= 86400 ? Math.floor(up / 86400) + ' 天 ' : '') + Math.floor(up % 86400 / 3600) + ' 时 ' + Math.floor(up % 3600 / 60) + ' 分';
     renderAccounts(d.accounts || []);
     renderModelLocks(d.model_locks);
+    renderAlert(d.alerts);
     // 到期卡片跟随首页统计同步刷新（用同一份响应里的到期快照，不额外发请求）。
     // 已有逐包明细缓存时不再覆盖——明细信息量更大，别把它降级成快照。
     if ($('expBox') && !lastPackages) renderExpirySnapshot(d);
@@ -1162,6 +1192,10 @@ const CFG_MAP = {
   sanitize_blacklist_fingerprints: ['features', 'sanitize_blacklist_fingerprints'],
   session_sticky_enabled: ['session_sticky', 'enabled'],
   request_client_info: ['logging', 'request_client_info'],
+  alerts_enabled: ['alerts', 'enabled'],
+  session_burst_threshold: ['alerts', 'session_burst_threshold'],
+  session_burst_window: ['alerts', 'session_burst_window'],
+  webhook_url: ['alerts', 'webhook_url'],
 };
 /* 「覆盖型」文本字段：空串本身是有意义的取值（= 回落到内置默认），必须照发。
  *
@@ -1173,8 +1207,11 @@ const CFG_MAP = {
  *
  * 刻意不含 api_key：清空它 = 关闭整个鉴权，误触代价是网关变成无鉴权公开服务。
  * 该字段（以及提示文案"留空 = 不鉴权"与现状不符的问题）单独处理。
+ *
+ * webhook_url 属于同类：清空 = 明确要求停用告警推送，必须照发（否则旧地址
+ * 会被静默保留，用户以为关了其实还在推）。
  */
-const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file']);
+const CLEARABLE_CFG = new Set(['user_agent', 'prompt_file', 'webhook_url']);
 
 function dig(obj, path) { return path.reduce((o, k) => (o == null ? undefined : o[k]), obj); }
 function put(obj, path, val) {
@@ -1226,7 +1263,8 @@ function collectConfig() {
    不再等到保存被拒。 */
 const DURATION_RE = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
 const DURATION_FIELDS = ['soft_rate', 'soft_rate_max', 'breaker_cooldown', 'breaker_cooldown_max',
-  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'expiring_soon', 'ttl'];
+  'degrade_cooldown', 'degrade_cooldown_max', 'cost_explore_interval', 'expiring_soon', 'ttl',
+  'session_burst_window'];
 const DURATION_TIP = '格式应为 Go 时长：30m / 2h / 600s / 1h30m';
 function durationBad(name) {
   const el = $('cfgForm').elements[name];

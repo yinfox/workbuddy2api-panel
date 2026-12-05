@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/alerts"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/livecfg"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/panel"
@@ -89,6 +90,20 @@ func main() {
 		_ = store.Close()
 	}()
 	p.SetStore(store)
+	// 运行期告警时间线（12153 成片失效）：必须在 SyncToDir / 调度器启动前注入，
+	// 否则启动早期的失效事件不入线。Enabled=false 时不注入（pool 零回归）。
+	if cfg.Alerts.Enabled {
+		tracker := alerts.New(cfg.SessionBurstWindowDur, cfg.Alerts.SessionBurstThreshold)
+		if fn := alerts.WebhookNotify(cfg.Alerts.WebhookURL); fn != nil {
+			tracker.SetNotify(fn)
+			log.Printf("[alerts] 12153 成片失效告警已启用：%d 次/%s 触发，webhook 已接线",
+				cfg.Alerts.SessionBurstThreshold, cfg.Alerts.SessionBurstWindow)
+		} else {
+			log.Printf("[alerts] 12153 成片失效告警已启用：%d 次/%s 触发，仅面板横幅（未配置 webhook_url）",
+				cfg.Alerts.SessionBurstThreshold, cfg.Alerts.SessionBurstWindow)
+		}
+		p.SetAlerts(tracker)
+	}
 	p.RestoreFromSnapshot() // 择新恢复：Redis 快照比本地新才采用，否则本地优先
 	p.SyncToDir(auths)      // 与 auths 目录对齐：新账号加入、已删除文件账号剔除（状态保留）
 
@@ -534,6 +549,9 @@ func restartRequiredFields(c *Config) []string {
 	out = append(out, "session_sticky.ttl", "session_sticky.gc_interval")
 	out = append(out, "logging.request_archive_enabled", "logging.request_retention_days", "logging.request_archive_max_mb")
 	out = append(out, "server.read_timeout")
+	// 告警时间线与 webhook client 在装配期构造（阈值/窗口固定进 Tracker），
+	// 改配置需重启才能生效。
+	out = append(out, "alerts")
 	return out
 }
 

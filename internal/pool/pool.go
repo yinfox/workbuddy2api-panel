@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/linguo2625469/workbuddy2api-panel/internal/alerts"
 	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
@@ -19,6 +20,9 @@ type Pool struct {
 	// store 池状态快照镜像（redisstore.Store）；nil = 无需镜像（未配置 Redis / Noop 之外也可能 nil）。
 	// SaveState/LoadState 经它接线，与本地 state.json 并存作启动恢复备份。
 	store StoreSnapshotter
+	// alertTracker 运行期告警（12153 成片失效）时间线；nil = 未注入（不告警）。
+	// main 装配时经 SetAlerts 注入，与池锁正交：告警自带互斥，此处只做指针读写。
+	alertTracker *alerts.Tracker
 	// 熔断器调优（SetBreaker 注入；默认值见 defaultBreaker*）。
 	breakerThreshold   int
 	breakerCooldown    time.Duration
@@ -264,6 +268,27 @@ func (p *Pool) inFlightLimit(e *entry) int {
 		return p.maxInFlightGlobal
 	}
 	return p.maxInFlight
+}
+
+// SetAlerts 注入运行期告警时间线（main 装配时调用；nil = 不告警）。
+// 必须在 SyncToDir / 调度器启动前注入，否则启动早期的 12153 不入时间线。
+// 注意：pool 只在 NoteSessionDead 内调用 Tracker.Record（不回调 Pool），
+// 两者互斥锁不构成环，无死锁风险。
+func (p *Pool) SetAlerts(t *alerts.Tracker) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.alertTracker = t
+}
+
+// Alerts 返回注入的告警时间线快照（nil = 未注入，返回零值快照）。
+func (p *Pool) Alerts() alerts.Snapshot {
+	p.mu.RLock()
+	t := p.alertTracker
+	p.mu.RUnlock()
+	if t == nil {
+		return alerts.Snapshot{}
+	}
+	return t.Snapshot()
 }
 
 // SetStore 注入池状态快照镜像（redisstore.Store）。nil 表示不镜像（纯本地恢复）。

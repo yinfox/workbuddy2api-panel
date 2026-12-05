@@ -147,6 +147,30 @@ body {
 .view { padding: 22px 24px 60px; max-width: 1560px; margin: 0 auto; width: 100%; }
 .view[hidden] { display: none; }
 
+/* ── 运行期告警横幅（12153 成片失效）────────────────────────────────
+   全局状态，跨所有视图常驻，故放在 topbar 之下、section 之上。
+   配色用 --bad：这不是提示，是必须人工介入的故障态。 */
+.alert-banner {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 24px; font-size: 12.5px;
+  background: var(--bad-soft); color: var(--bad);
+  border-bottom: 1px solid var(--line);
+}
+.alert-banner .dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--bad); flex: none;
+  box-shadow: 0 0 0 3px var(--bad-soft);
+}
+.alert-banner .msg { font-weight: 550; }
+.alert-banner .detail { color: var(--ink-2); font-family: var(--mono); font-size: 11.5px; }
+.alert-banner .grow { flex: 1; }
+.alert-banner button {
+  background: transparent; color: var(--bad); border: 1px solid currentColor;
+  padding: 1px 9px; border-radius: 6px; font-size: 11.5px; cursor: pointer;
+  /* 窄视口下不能被挤成「知道/了」两行：告警条只让正文换行，控件保持单行。 */
+  flex: none; white-space: nowrap;
+}
+.alert-banner button:hover { background: var(--bad-soft); }
+
 /* ── 控件 ─────────────────────────────────────────────────────────── */
 button {
   font: inherit; color: var(--ink); background: var(--surface-2);
@@ -658,6 +682,17 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
       <button class="primary" id="btnAdd">添加账号</button>
     </div>
 
+    <!-- 运行期告警横幅（12153 成片失效）：默认隐藏，overview.alerts.active 为真才显示。
+         横幅只读——它不改任何路由/惩罚行为，只是把「上游正在批量清号」这件事
+         在页面上摆出来，避免又出现「客户端成片 503 但不知道发生了什么」。 -->
+    <div class="alert-banner" id="alertBanner" hidden>
+      <span class="dot"></span>
+      <span class="msg" id="alertMsg">上游登录态正在批量失效</span>
+      <span class="detail" id="alertDetail"></span>
+      <span class="grow"></span>
+      <button id="btnAlertDismiss" title="本次事件不再提示；有新事件或刷新页面会重新出现">知道了</button>
+    </div>
+
     <!-- 账号池 -->
     <section class="view" id="view-accounts">
       <div class="stats">
@@ -1134,6 +1169,28 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
             <div class="hint">开启后，「运行日志」页的请求记录会显示每次调用来自哪个 IP、用什么客户端；
               关闭则归档与面板都不再出现来源信息。改动即时生效，无需重启。</div>
             <div class="hint" style="margin-top:8px">归档开关、保留天数与容量上限（<code>logging.request_archive_*</code>）需手工编辑配置文件。</div>
+          </div>
+        </div>
+
+        <div class="box">
+          <header><h3>告警</h3></header>
+          <div class="pad">
+            <div class="switch"><span class="lb">12153 成片失效告警</span>
+              <input type="checkbox" name="alerts_enabled"></div>
+            <div class="hint">上游一次清号会让一批账号的 refresh token 同时失效，客户端立刻成片 503。
+              窗口内出现次数达到阈值即点亮面板顶部横幅（只读提示，不改任何路由/惩罚行为）；
+              填写 Webhook 后还在激活那一刻推一条通知。</div>
+            <div class="grid3">
+              <label class="fld"><span class="lb">触发阈值（次）</span>
+                <input name="session_burst_threshold" type="number" min="1" placeholder="3">
+                <span class="hint">与「连续 3 次 12153 才禁用」同口径</span></label>
+              <label class="fld"><span class="lb">统计窗口</span>
+                <input name="session_burst_window" placeholder="1h"></label>
+              <label class="fld"><span class="lb">Webhook 地址</span>
+                <input name="webhook_url" placeholder="留空 = 只挂横幅，不发通知">
+                <span class="hint">企微 / 钉钉群机器人地址自动按文本消息推送，其余按通用 JSON</span></label>
+            </div>
+            <div class="hint" style="margin-top:10px">告警时间线只在内存里累计（重启重新计数），不做持久化——它是故障信号，不是审计日志。改动需重启进程。</div>
           </div>
         </div>
 
