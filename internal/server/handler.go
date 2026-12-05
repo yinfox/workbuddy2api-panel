@@ -389,6 +389,11 @@ func (h *Handler) modelList() []map[string]any {
 			}
 		}
 		out = append(out, entry)
+		// 无点别名条目（客户端本地校验不接受的 "." 名字，见 resolve_model.go
+		// modelAliases）：复制同一份字段、仅换 id，能力/价格口径与正名一致。
+		if alias := AliasForModel(mi.ID); alias != "" {
+			out = append(out, aliasEntry(entry, "cn:"+alias))
+		}
 	}
 	// global 模型名单：仅 GlobalEnabled=true 时列出（逃生门）。
 	// 名单 = 纯动态探测结果（fetchGlobalModels，失败/无号 → 空）。
@@ -428,9 +433,22 @@ func (h *Handler) modelList() []map[string]any {
 				}
 			}
 			out = append(out, entry)
+			if alias := AliasForModel(id); alias != "" {
+				out = append(out, aliasEntry(entry, "global:"+alias))
+			}
 		}
 	}
 	return out
+}
+
+// aliasEntry 复制一份模型条目并替换 id（别名条目与正名共享全部字段）。
+func aliasEntry(entry map[string]any, id string) map[string]any {
+	cp := make(map[string]any, len(entry))
+	for k, v := range entry {
+		cp[k] = v
+	}
+	cp["id"] = id
+	return cp
 }
 
 // fetchGlobalModels 返回 global 模型名单（纯动态探测结果）及被探测账号。
