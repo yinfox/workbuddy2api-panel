@@ -42,6 +42,7 @@ var modelAliases = map[string]string{
 	"kimi-k2-8-preview":   "kimi-k2.8-preview",
 	"kimi-k3-1-pro":       "kimi-k3.1-pro",
 	"mimo-v2-6-pro":       "mimo-v2.6-pro",
+	"glm-5-4":             "glm-5.4",
 	// global 域带点模型（bare 名与 CN 同口径，共用本表）
 	"gpt-5-4":          "gpt-5.4",
 	"gpt-5-5":          "gpt-5.5",
@@ -51,6 +52,15 @@ var modelAliases = map[string]string{
 	"gpt-5-6-terra":    "gpt-5.6-terra",
 	"grok-4-7":         "grok-4.7",
 	"gemini-3-8-flash": "gemini-3.8-flash",
+	// 2026-12-06 上游新模型（gpt-6.1/6.2 系、kimi-k3.1-pro-highspeed、
+	// deepseek-v4.1-flash-sg、enhance-1.0）
+	"gpt-6-1-sol":             "gpt-6.1-sol",
+	"gpt-6-1-terra":           "gpt-6.1-terra",
+	"gpt-6-2-sol":             "gpt-6.2-sol",
+	"gpt-6-2-astra":           "gpt-6.2-astra",
+	"kimi-k3-1-pro-highspeed": "kimi-k3.1-pro-highspeed",
+	"deepseek-v4-1-flash-sg":  "deepseek-v4.1-flash-sg",
+	"enhance-1-0":             "enhance-1.0",
 }
 
 // AliasForModel 返回正名对应的无点别名；无别名（名字本不带点）返回空串。
