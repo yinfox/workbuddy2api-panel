@@ -177,8 +177,9 @@ func main() {
 	// 多 WAN 分流出口池（构造期接线，改动需重启）：按账号 UID 稳定绑定源 IP。
 	// ConfigureEgress 同时禁用连接复用，避免不同出口的账号共用连接池串号。
 	up.ConfigureEgress(cfg.Upstream.EgressIPs)
+	up.EgressOverrides = cfg.Upstream.EgressOverrides
 	if len(up.EgressIPs) > 0 {
-		log.Printf("INFO: egress 多WAN分流已启用 ips=%v (keepalive off)", up.EgressIPs)
+		log.Printf("INFO: egress 多WAN分流已启用 ips=%v (keepalive off) 人工覆盖=%d 条", up.EgressIPs, len(up.EgressOverrides))
 	}
 	// global realm 路由（config global 段）：上游侧开关（第一道闸）+ base 覆盖；
 	// auth 侧开关（auth.SetGlobalEnabled）是第二道闸，两者同 config global.enabled。
@@ -296,6 +297,7 @@ func main() {
 		Version:     appVersion,
 		Live:        live,
 		EgressLabels: cfg.Upstream.EgressLabels,
+		EgressOverrides: cfg.Upstream.EgressOverrides,
 		// 模型上限探测数据（scripts/probe_max_tokens.py --panel-out 写入）：
 		// 与 state 文件同目录，缺省 data/output_probes.json。
 		ProbeFile:  stateSibling(cfg.StateFile, "output_probes.json"),

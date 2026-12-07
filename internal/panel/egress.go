@@ -48,9 +48,9 @@ type egressPublicSnapshot struct {
 	ips map[string]string // localIP → 公网 IP（空串=探测失败）
 }
 
-// buildEgressPools 按 EgressIPFor 把账号分到各池，纯函数便于单测。
-// public/localLabels 可为 nil（对应探测失败/未配置标签）。
-func buildEgressPools(ips, labels []string, accs []pool.Status, public map[string]string) []egressPoolView {
+// buildEgressPools 按 ResolveEgressIP（覆盖优先 + 稳定哈希）把账号分到各池，
+// 纯函数便于单测。public/localLabels 可为 nil（对应探测失败/未配置标签）。
+func buildEgressPools(ips, labels []string, accs []pool.Status, public map[string]string, overrides map[string]string) []egressPoolView {
 	pools := make([]egressPoolView, len(ips))
 	index := make(map[string]int, len(ips))
 	for i, ip := range ips {
@@ -69,7 +69,7 @@ func buildEgressPools(ips, labels []string, accs []pool.Status, public map[strin
 		index[ip] = i
 	}
 	for _, a := range accs {
-		ip := upstream.EgressIPFor(a.UID, ips)
+		ip := upstream.ResolveEgressIP(a.UID, ips, overrides)
 		i, ok := index[ip]
 		if !ok {
 			continue
@@ -121,9 +121,11 @@ func probeEgressPublicIP(localIP string) string {
 // egress 出口池观测接口。
 func (p *Panel) egress(w http.ResponseWriter, r *http.Request) {
 	var ips, labels []string
+	var overrides map[string]string
 	if p.cfg.Upstream != nil {
 		ips = append([]string(nil), p.cfg.Upstream.EgressIPs...)
 		labels = append([]string(nil), p.cfg.EgressLabels...)
+		overrides = p.cfg.EgressOverrides
 	}
 
 	// 未启用分流：返回 enabled=false，前端隐藏卡片。
@@ -172,6 +174,6 @@ func (p *Panel) egress(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":   true,
 		"probed_at": probedAt,
-		"pools":     buildEgressPools(ips, labels, accs, public),
+		"pools":     buildEgressPools(ips, labels, accs, public, overrides),
 	})
 }

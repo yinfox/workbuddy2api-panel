@@ -682,6 +682,11 @@ type Client struct {
 	// 的 DialContext 绑定 LocalAddr；需配合宿主机策略路由 + 爱快按源 IP 钉线。
 	EgressIPs []string
 
+	// EgressOverrides 出口人工覆盖表（uid → 出口 IP），优先于哈希。
+	// 用于把哈希撞桶挤到同一条宽带的账号手动挪开，均衡各 wan 的账号数。
+	// 值必须是 EgressIPs 池内地址，否则该条忽略并回落哈希。
+	EgressOverrides map[string]string
+
 	// refreshMu/refresh401Fail/refresh401Saved 401 按需刷新（RefreshAfter401）的
 	// 短负缓存与落盘去重：同账号多路并发请求前后脚撞 401 时，首个刷新失败且
 	// RefreshToken 未变则在负缓存窗口内不再重复打 /token/refresh；刷新成功后
@@ -744,6 +749,13 @@ func (c *Client) ConfigureEgress(ips []string) {
 	if tr, ok := c.ChatHTTP.Transport.(*http.Transport); ok {
 		tr.DisableKeepAlives = true
 	}
+}
+
+// egressIPFor 该账号生效的出口 IP：覆盖表优先，缺省回落稳定哈希。
+// 所有注入点（chat / 刷新令牌 / BindAccountEgress）统一走本方法，
+// 保证一个账号的全部上游请求必定走同一条宽带。
+func (c *Client) egressIPFor(uid string) string {
+	return ResolveEgressIP(uid, c.EgressIPs, c.EgressOverrides)
 }
 
 // chatHTTP 返回聊天专用 client；未设置（如测试只注入 HTTP）时回落 HTTP。
@@ -962,7 +974,7 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 	}
 
 	endpoint := c.chatBase(a) + "/v2/plugin/auth/token/refresh"
-	ctx, cancel := context.WithTimeout(WithEgressIP(context.Background(), EgressIPFor(a.UID, c.EgressIPs)), refreshIOTimeout)
+	ctx, cancel := context.WithTimeout(WithEgressIP(context.Background(), c.egressIPFor(a.UID)), refreshIOTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -1181,7 +1193,7 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 		ctx = context.Background()
 	}
 	// 多 WAN 分流：把该账号的出口 IP 注入 ctx，DialContext 绑定为连接源 IP。
-	ctx = WithEgressIP(ctx, EgressIPFor(a.UID, c.EgressIPs))
+	ctx = WithEgressIP(ctx, c.egressIPFor(a.UID))
 	prepared := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
 	if c.globalOn(a) {
 		prepared = ensureConsoleSystem(prepared)

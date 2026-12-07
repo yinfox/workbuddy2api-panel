@@ -155,6 +155,10 @@ type Config struct {
 		// EgressLabels 出口池展示标签（与 EgressIPs 一一对应，如「电信 wan1」）。
 		// 纯面板展示用，不影响分流；长度不足的池显示默认「出口 N」。
 		EgressLabels []string `json:"egress_labels"`
+		// EgressOverrides 出口人工覆盖表（uid → 出口 IP），优先于 UID 哈希。
+		// 用于把哈希撞桶挤到同一条宽带的账号手动挪开，均衡各 wan 账号数。
+		// 值必须是 egress_ips 池内地址，否则该条被忽略并回落哈希。
+		EgressOverrides map[string]string `json:"egress_overrides"`
 	} `json:"upstream"`
 
 	Features struct {
@@ -624,6 +628,25 @@ func (c *Config) normalize() error {
 			valid = append(valid, ip.String())
 		}
 		c.Upstream.EgressIPs = valid
+	}
+	// EgressOverrides 只保留「uid → 池内合法 IP」的条目：值不在 egress_ips 池内
+	// 的覆盖会被 ResolveEgressIP 忽略（绑到未配策略路由的 IP 会直接出站失败），
+	// 在此提前剔除避免「配了却不生效」的静默困惑。uid 空串同样剔除。
+	if len(c.Upstream.EgressOverrides) > 0 {
+		poolSet := make(map[string]bool, len(c.Upstream.EgressIPs))
+		for _, ip := range c.Upstream.EgressIPs {
+			poolSet[ip] = true
+		}
+		clean := make(map[string]string, len(c.Upstream.EgressOverrides))
+		for uid, ip := range c.Upstream.EgressOverrides {
+			uid = strings.TrimSpace(uid)
+			ip = strings.TrimSpace(ip)
+			if uid == "" || !poolSet[ip] {
+				continue
+			}
+			clean[uid] = ip
+		}
+		c.Upstream.EgressOverrides = clean
 	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen

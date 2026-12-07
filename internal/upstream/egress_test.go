@@ -168,3 +168,70 @@ func TestBindAccountEgressNoRegress(t *testing.T) {
 		t.Fatal("parent ctx cancel propagation lost after bind")
 	}
 }
+
+// TestResolveEgressIPOverrides 覆盖表优先于哈希，且池外值回落哈希。
+func TestResolveEgressIPOverrides(t *testing.T) {
+	pool := []string{"192.168.5.81", "192.168.5.82", "192.168.5.83"}
+	uid := "f4658b94-9bfd-4d7d-97c9-815cebbb656d"
+	hashed := EgressIPFor(uid, pool)
+
+	// 无覆盖 → 与纯哈希一致。
+	if got := ResolveEgressIP(uid, pool, nil); got != hashed {
+		t.Fatalf("no override: got %q want hashed %q", got, hashed)
+	}
+
+	// 覆盖到池内其它 IP → 生效。
+	for _, ip := range pool {
+		ov := map[string]string{uid: ip}
+		if got := ResolveEgressIP(uid, pool, ov); got != ip {
+			t.Fatalf("override %q: got %q", ip, got)
+		}
+	}
+
+	// 覆盖值不在池内 → 忽略并回落哈希（防绑到未配策略路由的 IP）。
+	ov := map[string]string{uid: "10.0.0.1"}
+	if got := ResolveEgressIP(uid, pool, ov); got != hashed {
+		t.Fatalf("out-of-pool override should fall back to hash: got %q want %q", got, hashed)
+	}
+
+	// 其它 uid 的覆盖不影响本 uid。
+	ov2 := map[string]string{"other-uid": "192.168.5.83"}
+	if got := ResolveEgressIP(uid, pool, ov2); got != hashed {
+		t.Fatalf("unrelated override leaked: got %q want %q", got, hashed)
+	}
+
+	// 空池恒返回空串（不启用分流）。
+	if got := ResolveEgressIP(uid, nil, map[string]string{uid: "192.168.5.81"}); got != "" {
+		t.Fatalf("empty pool should return empty, got %q", got)
+	}
+}
+
+// TestClientEgressOverride 客户端注入点口径：覆盖优先于哈希。
+func TestClientEgressOverride(t *testing.T) {
+	pool := []string{"192.168.5.81", "192.168.5.82", "192.168.5.83"}
+	uid := "16244e4a-5b62-40cc-88c7-a31553abd653"
+	hashed := EgressIPFor(uid, pool)
+
+	c := New()
+	c.ConfigureEgress(pool)
+	if got := c.egressIPFor(uid); got != hashed {
+		t.Fatalf("default: got %q want %q", got, hashed)
+	}
+
+	// 找一个与哈希不同的池内 IP 做覆盖。
+	target := pool[0]
+	if target == hashed {
+		target = pool[1]
+	}
+	c.EgressOverrides = map[string]string{uid: target}
+	if got := c.egressIPFor(uid); got != target {
+		t.Fatalf("override: got %q want %q", got, target)
+	}
+
+	// BindAccountEgress 必须按覆盖后的 IP 绑定。
+	req, _ := http.NewRequest(http.MethodPost, "https://example.com/v2/report", nil)
+	got := c.BindAccountEgress(req, &auth.Auth{UID: uid})
+	if ip := egressIPFrom(got.Context()); ip != target {
+		t.Fatalf("BindAccountEgress ip=%q want %q", ip, target)
+	}
+}

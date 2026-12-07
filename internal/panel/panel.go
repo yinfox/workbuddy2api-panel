@@ -45,6 +45,10 @@ type Config struct {
 	// 纯展示字段，不影响分流；长度不足时其余池显示默认「出口 N」。
 	EgressLabels []string
 
+	// EgressOverrides 出口人工覆盖表（uid → 出口 IP），与网关同一份配置。
+	// 面板必须按覆盖后的口径展示，否则「面板看到的池」和「实际走的 wan」会不一致。
+	EgressOverrides map[string]string
+
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
 

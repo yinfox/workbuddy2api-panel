@@ -46,6 +46,9 @@ func egressIPFrom(ctx context.Context) string {
 //
 // 用 FNV-1a（标准库、无依赖、跨进程稳定）：同一 UID 在任意重启后恒落到同一出口，
 // 不同 UID 大致均匀分散。ips 为空返回空串（不绑定，走系统默认出口）。
+//
+// 注意：本函数是**纯哈希**，不看覆盖表。实际出站口径请用 ResolveEgressIP
+// （覆盖优先），以免面板展示与网关真实分流不一致。
 func EgressIPFor(uid string, ips []string) string {
 	if len(ips) == 0 {
 		return ""
@@ -56,6 +59,28 @@ func EgressIPFor(uid string, ips []string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(uid))
 	return ips[int(h.Sum32())%len(ips)]
+}
+
+// ResolveEgressIP 账号出口的**唯一权威口径**：覆盖表优先，缺省回落稳定哈希。
+//
+// 覆盖（overrides: uid → 出口 IP）用于人工均衡——纯哈希在号少时容易撞桶
+// （三桶两球撞一起的概率 1/3），会把多个账号挤到同一条宽带上，放大「同 IP 多号」
+// 风控。覆盖值必须是 ips 池内的地址，否则忽略该条并回落哈希（防止绑到未配置
+// 策略路由的 IP 导致出站直接失败）。
+func ResolveEgressIP(uid string, ips []string, overrides map[string]string) string {
+	if len(ips) == 0 {
+		return ""
+	}
+	if uid != "" && len(overrides) > 0 {
+		if want, ok := overrides[uid]; ok {
+			for _, ip := range ips {
+				if ip == want {
+					return want
+				}
+			}
+		}
+	}
+	return EgressIPFor(uid, ips)
 }
 
 // BindAccountEgress 给一个已构造好的 *http.Request 注入账号出口，返回带绑定的新请求。
@@ -74,5 +99,5 @@ func (c *Client) BindAccountEgress(req *http.Request, a *auth.Auth) *http.Reques
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return req.WithContext(WithEgressIP(ctx, EgressIPFor(a.UID, c.EgressIPs)))
+	return req.WithContext(WithEgressIP(ctx, c.egressIPFor(a.UID)))
 }

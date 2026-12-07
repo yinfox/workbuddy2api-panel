@@ -21,7 +21,7 @@ func TestBuildEgressPoolsAllocationMatchesGateway(t *testing.T) {
 		{UID: "u3", Nickname: "丙", Realm: "cn"},
 	}
 
-	got := buildEgressPools(ips, labels, accs, public)
+	got := buildEgressPools(ips, labels, accs, public, nil)
 	if len(got) != 3 {
 		t.Fatalf("pools len=%d want 3", len(got))
 	}
@@ -56,7 +56,7 @@ func TestBuildEgressPoolsDisabledAndReason(t *testing.T) {
 	accs := []pool.Status{
 		{UID: "u2", Nickname: "乙", Realm: "global", Disabled: true, DisabledReason: "11140"},
 	}
-	got := buildEgressPools(ips, nil, accs, nil)
+	got := buildEgressPools(ips, nil, accs, nil, nil)
 	if len(got) != 1 || len(got[0].Accounts) != 1 {
 		t.Fatalf("unexpected: %+v", got)
 	}
@@ -73,7 +73,7 @@ func TestBuildEgressPoolsDisabledAndReason(t *testing.T) {
 }
 
 func TestBuildEgressPoolsEmptyIPS(t *testing.T) {
-	got := buildEgressPools(nil, nil, []pool.Status{{UID: "u1"}}, nil)
+	got := buildEgressPools(nil, nil, []pool.Status{{UID: "u1"}}, nil, nil)
 	if len(got) != 0 {
 		t.Fatalf("empty ips should produce empty pools, got %+v", got)
 	}
