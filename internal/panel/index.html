@@ -227,6 +227,22 @@ label.fld > .hint { display: block; font-size: 11.5px; color: var(--ink-3); marg
 .box > header select, .box > header input { width: auto; }
 .box > header h3 { white-space: nowrap; }
 .box .pad { padding: 17px; }
+/* 出口池卡片：三池并排，展示内网别名/公网出口/账号归属。窄屏自动折行。 */
+.egress-pools { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.egress-pool { background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px; padding: 13px 14px; min-width: 0; }
+.egress-pool .eh { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
+.egress-pool .eno { font-family: var(--mono); font-size: 11px; color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 1px 6px; }
+.egress-pool .elbl { font-weight: 600; font-size: 13px; }
+.egress-pool .erow { display: flex; align-items: baseline; gap: 7px; font-size: 12px; margin: 4px 0; }
+.egress-pool .ek { color: var(--ink-3); flex: none; width: 52px; }
+.egress-pool .ev { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.egress-pool .epub { color: var(--ok); }
+.egress-pool .epub.fail { color: var(--ink-3); font-family: var(--sans); }
+.egress-pool .eaccts { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--line-soft); display: flex; flex-wrap: wrap; gap: 4px; }
+.egress-pool .eacct { font-size: 11.5px; padding: 2px 7px; border-radius: 5px; background: var(--ok-soft); color: var(--ok); }
+.egress-pool .eacct.off { background: var(--bad-soft); color: var(--bad); text-decoration: line-through; opacity: .8; }
+.egress-pool .enone { font-size: 11.5px; color: var(--ink-3); }
+.egress-badge { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
 
 /* ── 账号表（签名元素：健康色条 + 积分量条）───────────────────────── */
 .tbl-wrap { overflow-x: auto; }
@@ -705,6 +721,18 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
         <div class="stat"><div class="v" id="sSticky">-</div><div class="k">粘性会话</div></div>
       </div>
 
+      <!-- 多WAN出口池：按账号 UID 稳定绑定出口，卡片由 /panel/api/egress 渲染。
+           未启用分流（egress_ips 为空）时整卡隐藏，零回归。 -->
+      <div class="box" id="egressBox" hidden>
+        <header>
+          <h3>多WAN出口池<span class="hint">账号按 UID 稳定哈希绑定出口（同号恒同池）· 公网 IP 每 5 分钟探测</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="egressProbeNote"></span>
+          <button class="xs" id="btnEgressRefresh">刷新出口IP</button>
+        </header>
+        <div class="pad"><div class="egress-pools" id="egressPools"></div></div>
+      </div>
+
       <!-- 卡片默认可见：此前 hidden + 「仅点检查才渲染」形成死锁（按钮藏在隐藏卡片里，
            用户看不到也就点不到，issue #137）。现在进页面即用 /overview 的到期快照渲染
            （数据来自 state.json，不经上游），「检查」按钮改为拉取逐包明细的增强入口。 -->
@@ -751,6 +779,7 @@ legend { font-size: 12px; color: var(--ink-3); font-weight: 600; padding-bottom:
           <thead><tr>
             <th class="mark" aria-hidden="true"></th>
             <th class="sortable" data-sort="who">账号<span class="arr"></span></th>
+            <th class="sortable" data-sort="egress">出口<span class="arr"></span></th>
             <th class="sortable" data-sort="state">状态<span class="arr"></span></th>
             <th class="sortable" data-sort="cred">积分<span class="arr"></span></th>
             <th class="sortable" data-sort="succ">成功 / 失败<span class="arr"></span></th>

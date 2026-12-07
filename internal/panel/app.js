@@ -373,6 +373,15 @@ setTimeout(() => {
 let lastAccList = [];
 const accFilter = { state: '', realm: '' };
 
+// 出口池观测数据：uid → { index, label, local_ip }。由 /egress 加载时填充，
+// 供账号表格「出口」列与排序复用；未启用分流时为空。
+let egressMap = {};
+function egressOf(s) {
+  const e = egressMap[s.uid];
+  if (!e) return '';
+  return e.label || ('出口' + e.index);
+}
+
 // accStateOf 账号状态分类（与 renderAccounts 行内判定同口径，抽出供筛选复用）。
 function accStateOf(s) {
   if (s.disabled) return 'disabled';
@@ -443,6 +452,7 @@ function bindSortHeaders(tid, spec, rerender) {
 // 账号池排序键（状态用分类秩：可用→冷却→暂停→禁用，而不是按字母）。
 const ACC_SORT_SPEC = {
   who: s => (s.nickname || s.uid || '').toLowerCase(),
+  egress: s => (egressOf(s) || '').toLowerCase(),
   state: s => ({ ok: 0, cool: 1, paused: 2, disabled: 3 })[accStateOf(s)],
   cred: s => s.credits == null ? -1 : s.credits,
   succ: s => s.success_count || 0,
@@ -493,11 +503,11 @@ function renderAccounts(list) {
   const filtered = list.filter(accMatchFilter);
   const tb = $('accBody');
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty"><div class="big">账号池是空的</div>点击右上角「添加账号」，用浏览器登录一个 WorkBuddy 账号</div></td></tr>';
     return;
   }
   if (!filtered.length) {
-    tb.innerHTML = '<tr><td colspan="9"><div class="empty">没有匹配当前筛选条件的账号</div></td></tr>';
+    tb.innerHTML = '<tr><td colspan="10"><div class="empty">没有匹配当前筛选条件的账号</div></td></tr>';
     return;
   }
   list = applySort(filtered, 'accTable', ACC_SORT_SPEC);
@@ -552,6 +562,7 @@ function renderAccounts(list) {
     return '<tr class="' + cls + '" title="uid: ' + esc(s.uid) + '">' +
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm">' + (s.nickname ? esc(s.nickname) : '<span style="color:var(--ink-3)">未命名</span>') + (s.realm === 'global' ? ' <span class="realm-tag">国际版</span>' : '') + (s.enterprise ? ' <span class="realm-tag">企业版</span>' : '') + '</div><div class="id">' + esc(short) + '</div></td>' +
+      '<td>' + (egressOf(s) ? '<span class="egress-badge" title="' + esc((egressMap[s.uid] || {}).local_ip || '') + '">' + esc(egressOf(s)) + '</span>' : '<span style="color:var(--ink-3)">—</span>') + '</td>' +
       '<td>' + tag + note + rateLimits + '</td>' +
       '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div><div class="bar"><i style="width:' + pct + '%"></i></div></td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
@@ -661,6 +672,52 @@ if ($('btnAlertDismiss')) {
   };
 }
 
+// loadEgress 出口池观测：未启用分流时隐藏卡片；启用时渲染三池并回填 egressMap，
+// 供账号列表「出口」列使用。账号每 5 秒刷新一次，这里跟随 overview 轻量轮询
+// （公网 IP 由后端缓存 5 分钟，不会每次都外网探测）。force=true 用于手动刷新按钮。
+async function loadEgress(force) {
+  try {
+    const d = await api('egress' + (force ? '?force=1' : ''));
+    const box = $('egressBox');
+    if (!box) return;
+    if (!d.enabled) {
+      box.hidden = true;
+      egressMap = {};
+      return;
+    }
+    box.hidden = false;
+    const pools = d.pools || [];
+    egressMap = {};
+    (pools || []).forEach(pool => {
+      (pool.accounts || []).forEach(a => {
+        egressMap[a.uid] = { index: pool.index, label: pool.label, local_ip: pool.local_ip };
+      });
+    });
+    const escAttr = esc;
+    $('egressPools').innerHTML = pools.map(pool => {
+      const label = pool.label || ('出口' + pool.index);
+      const pub = pool.public_ok
+        ? '<span class="ev epub" title="公网出口 IP">' + esc(pool.public_ip) + '</span>'
+        : '<span class="ev epub fail" title="探测失败：绑定 ' + esc(pool.local_ip) + ' 的外网回显未返回">探测失败</span>';
+      const accts = (pool.accounts || []).length
+        ? (pool.accounts || []).map(a =>
+            '<span class="eacct' + (a.disabled ? ' off' : '') + '" title="' + escAttr(a.uid) + (a.disabled && a.reason ? ' · ' + escAttr(a.reason) : '') + '">' + esc(a.nickname || (a.uid || '').slice(0, 8)) + '</span>').join('')
+        : '<span class="enone">无账号</span>';
+      return '<div class="egress-pool">' +
+        '<div class="eh"><span class="eno">#' + pool.index + '</span><span class="elbl">' + esc(label) + '</span></div>' +
+        '<div class="erow"><span class="ek">内网</span><span class="ev">' + esc(pool.local_ip) + '</span></div>' +
+        '<div class="erow"><span class="ek">公网</span>' + pub + '</div>' +
+        '<div class="erow"><span class="ek">账号</span><span class="ev">' + (pool.accounts || []).length + ' 个</span></div>' +
+        '<div class="eaccts">' + accts + '</div>' +
+      '</div>';
+    }).join('');
+    const okCount = pools.filter(p => p.PublicOK).length;
+    $('egressProbeNote').textContent = '探测于 ' + ago(d.probed_at) + ' · ' + okCount + '/' + pools.length + ' 出口在线';
+    // 出口映射变化后重绘账号表，让「出口」列跟上（排序/筛选状态走 lastAccList 重放）。
+    if (lastAccList.length) renderAccounts(lastAccList);
+  } catch (e) { /* 观测失败不影响主视图：卡片维持上次状态 */ }
+}
+
 async function loadOverview(quiet) {
   try {
     const d = await api('overview');
@@ -687,6 +744,9 @@ async function loadOverview(quiet) {
     renderAccounts(d.accounts || []);
     renderModelLocks(d.model_locks);
     renderAlert(d.alerts);
+    // 出口池观测独立于 overview（公网 IP 后端缓存 5 分钟）：不阻塞主视图，
+    // 数据回来后由 loadEgress 回填 egressMap 并重绘账号表「出口」列。
+    loadEgress();
     // 到期卡片跟随首页统计同步刷新（用同一份响应里的到期快照，不额外发请求）。
     // 已有逐包明细缓存时不再覆盖——明细信息量更大，别把它降级成快照。
     if ($('expBox') && !lastPackages) renderExpirySnapshot(d);
@@ -1410,6 +1470,11 @@ $('importFile').onchange = async () => {
 
 /* ── 顶部动作 ─────────────────────────────────────────────────────── */
 $('btnAdd').onclick = openAdd;
+if ($('btnEgressRefresh')) $('btnEgressRefresh').onclick = async function () {
+  const b = this; b.disabled = true; b.textContent = '探测中…';
+  await loadEgress(true);
+  b.disabled = false; b.textContent = '刷新出口IP';
+};
 $('btnRefresh').onclick = async () => {
   const b = $('btnRefresh');
   b.disabled = true; b.textContent = '刷新中…';

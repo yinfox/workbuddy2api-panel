@@ -41,6 +41,10 @@ type Config struct {
 	RedisMode string               // "upstash" / "noop"，仅观测透出
 	Version   string               // 面板版本号（展示用）
 
+	// EgressLabels 出口池展示标签（与 Upstream.EgressIPs 一一对应，如「电信 wan1」）。
+	// 纯展示字段，不影响分流；长度不足时其余池显示默认「出口 N」。
+	EgressLabels []string
+
 	// Live 运行期可变配置（在线改配置立即生效）。
 	Live *livecfg.Holder
 
@@ -90,6 +94,10 @@ type Panel struct {
 	// 任务中心执行队列（taskcenter.go）。
 	queueOnce sync.Once
 	q         *queueState
+
+	// 出口池公网 IP 探测缓存（egress.go）：egressMu 保护 egressPublic。
+	egressMu     sync.Mutex
+	egressPublic *egressPublicSnapshot
 }
 
 // tryLockAccount 尝试锁定账号的任务执行；已在执行返回 false。
@@ -150,6 +158,7 @@ func (p *Panel) routes() {
 	p.mux.HandleFunc("GET /panel/{$}", p.index)
 	p.mux.HandleFunc("GET /panel/app.js", p.appScript)
 	p.mux.HandleFunc("GET /panel/api/overview", p.withAuth(p.overview))
+	p.mux.HandleFunc("GET /panel/api/egress", p.withAuth(p.egress))
 	p.mux.HandleFunc("GET /panel/api/logs", p.withAuth(p.logsHandler))
 	p.mux.HandleFunc("GET /panel/api/request_metrics", p.withAuth(p.requestMetrics))
 	p.mux.HandleFunc("GET /panel/api/request_logs", p.withAuth(p.requestLogs))

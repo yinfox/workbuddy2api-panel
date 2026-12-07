@@ -152,6 +152,9 @@ type Config struct {
 		// 空 = 不启用。账号按 UID 稳定哈希分配其一，需配合宿主机策略路由 +
 		// 爱快 stream_ipport 按源 IP 钉线；改动需重启进程（Transport 构造期绑定）。
 		EgressIPs []string `json:"egress_ips"`
+		// EgressLabels 出口池展示标签（与 EgressIPs 一一对应，如「电信 wan1」）。
+		// 纯面板展示用，不影响分流；长度不足的池显示默认「出口 N」。
+		EgressLabels []string `json:"egress_labels"`
 	} `json:"upstream"`
 
 	Features struct {
