@@ -711,7 +711,7 @@ async function loadEgress(force) {
         '<div class="eaccts">' + accts + '</div>' +
       '</div>';
     }).join('');
-    const okCount = pools.filter(p => p.PublicOK).length;
+    const okCount = pools.filter(p => p.public_ok).length;
     $('egressProbeNote').textContent = '探测于 ' + ago(d.probed_at) + ' · ' + okCount + '/' + pools.length + ' 出口在线';
     // 出口映射变化后重绘账号表，让「出口」列跟上（排序/筛选状态走 lastAccList 重放）。
     if (lastAccList.length) renderAccounts(lastAccList);
