@@ -96,6 +96,7 @@ func (c *Client) growthJSONMP(a *auth.Auth, method, path string, body any) (json
 	if err != nil {
 		return nil, err
 	}
+	req = c.BindAccountEgress(req, a)
 	c.BillingHeaders(req, a)
 	req.Header.Set("X-Client-Platform", mpPlatform)
 	return c.doJSON(req)
@@ -117,6 +118,7 @@ func (c *Client) ClaimRewardMP(a *auth.Auth, taskCode string) (credit, energy in
 	if err != nil {
 		return 0, 0, err
 	}
+	req = c.BindAccountEgress(req, a)
 	c.BillingHeaders(req, a)
 	req.Header.Set("X-Client-Platform", mpPlatform)
 	data, err := c.doJSON(req)
@@ -230,6 +232,7 @@ func (c *Client) ClaimReward(a *auth.Auth, taskCode string) (credit, energy int6
 	if err != nil {
 		return 0, 0, err
 	}
+	req = c.BindAccountEgress(req, a)
 	// Web 端请求头形状（对照浏览器实际请求）：Origin/Referer 指向 workbuddy.cn 成长中心，
 	// 带 x-client-platform: web 标记来源端。
 	req.Header.Set("Authorization", "Bearer "+a.AccessTokenValue())

@@ -46,6 +46,7 @@ func (c *Client) billingDo(a *auth.Auth, method, endpoint string, body any) (jso
 	if err != nil {
 		return nil, err
 	}
+	req = c.BindAccountEgress(req, a)
 	c.BillingHeaders(req, a)
 	usedToken := bearerToken(req)
 	data, err := c.doJSON(req)
@@ -73,6 +74,7 @@ func (c *Client) billingDo(a *auth.Auth, method, endpoint string, body any) (jso
 	if err != nil {
 		return nil, err
 	}
+	req2 = c.BindAccountEgress(req2, a)
 	c.BillingHeaders(req2, a)
 	return c.doJSON(req2)
 }

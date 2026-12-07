@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
 func TestEgressIPForEmptyPool(t *testing.T) {
@@ -108,5 +110,61 @@ func TestConfigureEgressEmptyKeepsDefault(t *testing.T) {
 	}
 	if len(c.EgressIPs) != 0 {
 		t.Fatalf("empty pool: got %v", c.EgressIPs)
+	}
+}
+
+// TestBindAccountEgress 覆盖签到/任务/余额等维护请求的出口绑定：
+// 绑定后 req.ctx 必须带有该账号哈希出的出口 IP，且与 EgressIPFor 口径一致。
+func TestBindAccountEgress(t *testing.T) {
+	pool := []string{"192.168.5.81", "192.168.5.82", "192.168.5.83"}
+	c := New()
+	c.ConfigureEgress(pool)
+
+	for _, uid := range []string{"f4658b94", "e00f4c88", "747a492d", "user-x"} {
+		a := &auth.Auth{UID: uid}
+		req, err := http.NewRequest(http.MethodPost, "https://example.com/v2/report", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := c.BindAccountEgress(req, a)
+		want := EgressIPFor(uid, pool)
+		if ip := egressIPFrom(got.Context()); ip != want {
+			t.Fatalf("uid=%q: bound ip=%q want %q", uid, ip, want)
+		}
+		// 原请求不应被修改（WithContext 返回副本）。
+		if ip := egressIPFrom(req.Context()); ip != "" {
+			t.Fatalf("uid=%q: original req mutated, ip=%q", uid, ip)
+		}
+	}
+}
+
+func TestBindAccountEgressNoRegress(t *testing.T) {
+	c := New()
+	// 未启用分流：nil auth / 空池都应原样返回。
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com", nil)
+	if got := c.BindAccountEgress(req, &auth.Auth{UID: "x"}); got != req {
+		t.Fatal("empty egress pool should return req unchanged")
+	}
+	if got := c.BindAccountEgress(req, nil); got != req {
+		t.Fatal("nil auth should return req unchanged")
+	}
+	if got := c.BindAccountEgress(nil, &auth.Auth{UID: "x"}); got != nil {
+		t.Fatal("nil req should stay nil")
+	}
+
+	// 启用分流后，已有 ctx（含取消/超时）必须保留。
+	c.ConfigureEgress([]string{"192.168.5.81"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://example.com", nil)
+	got := c.BindAccountEgress(req2, &auth.Auth{UID: "x"})
+	if egressIPFrom(got.Context()) != "192.168.5.81" {
+		t.Fatal("enabled pool should bind egress ip")
+	}
+	cancel()
+	select {
+	case <-got.Context().Done():
+	default:
+		t.Fatal("parent ctx cancel propagation lost after bind")
 	}
 }

@@ -12,6 +12,9 @@ import (
 	"context"
 	"hash/fnv"
 	"net"
+	"net/http"
+
+	"github.com/linguo2625469/workbuddy2api-panel/internal/auth"
 )
 
 // egressIPKey 是 context 里携带出站源 IP 的私有键类型，避免与其他包冲突。
@@ -53,4 +56,23 @@ func EgressIPFor(uid string, ips []string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(uid))
 	return ips[int(h.Sum32())%len(ips)]
+}
+
+// BindAccountEgress 给一个已构造好的 *http.Request 注入账号出口，返回带绑定的新请求。
+// 所有携带账号的上游请求（签到/任务/余额/活动上报/资料查询等）都应在 http.NewRequest
+// 之后、发送之前调用本函数，确保它们与 chat/刷新令牌走同一个账号专用出口。
+//
+// 语义：
+//   - a 为 nil、出口池为空 → 返回原 req 不变（不启用分流时零回归）。
+//   - 保留 req 原有 ctx（含调用方的超时/取消），只在其上叠加出口 IP。
+//   - WithEgressIP 内部会校验 IP 合法性，非法值等同不设置。
+func (c *Client) BindAccountEgress(req *http.Request, a *auth.Auth) *http.Request {
+	if req == nil || a == nil || len(c.EgressIPs) == 0 {
+		return req
+	}
+	ctx := req.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return req.WithContext(WithEgressIP(ctx, EgressIPFor(a.UID, c.EgressIPs)))
 }
