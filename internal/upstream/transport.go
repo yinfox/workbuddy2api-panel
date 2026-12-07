@@ -6,6 +6,7 @@
 package upstream
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
@@ -63,6 +64,20 @@ func newDialer() *net.Dialer {
 	}
 }
 
+// dialWithEgress 按 ctx 里的出口 IP 绑定 LocalAddr 拨号。无出口 IP 时保持
+// newDialer 原样（系统默认出口），行为与改造前一致。
+//
+// 注意：LocalAddr 指定的 IP 必须存在于本机（宿主机网络命名空间）——多 WAN 分流
+// 部署下是 eth0 上的 /32 别名（如 192.168.5.81）。IP 不存在时 DialContext 会
+// 直接报 "bind: cannot assign requested address"，不会静默走默认出口。
+func dialWithEgress(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := newDialer()
+	if ip := egressIPFrom(ctx); ip != "" {
+		d.LocalAddr = &net.TCPAddr{IP: net.ParseIP(ip)}
+	}
+	return d.DialContext(ctx, network, addr)
+}
+
 // newTransport 构造共享出站 Transport（HTTP 与 ChatHTTP 同一实例，连接池不重复）。
 // 分两层防半死连接：
 //   - TLS 层：空 TLSNextProto 真正禁 h2（kongjianguan 二次修正的实证：ForceAttemptHTTP2=false
@@ -72,9 +87,8 @@ func newDialer() *net.Dialer {
 //   - TCP 层：DialContext 10s 建连上限 + 15s keepalive 探测，半开连接在建立期
 //     和复用期都能被快速识别（见 dialTimeout/dialKeepAlive 注释）。
 func newTransport() *http.Transport {
-	dialer := newDialer()
 	return &http.Transport{
-		DialContext: dialer.DialContext,
+		DialContext: dialWithEgress,
 		// 空 TLSNextProto（非 nil）真正禁 h2：见函数注释。必须 make 而非 nil——
 		// nil 表示「让标准库注入默认 h2 映射」（kongjianguan 实测：设
 		// ForceAttemptHTTP2=false 后日志仍报 h2 timeout，正是这个陷阱）。

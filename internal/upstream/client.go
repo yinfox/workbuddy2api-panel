@@ -677,6 +677,11 @@ type Client struct {
 	// DeviceTokenFile 设备 token 文件路径兜底（宿主落盘的桌面端 token，5 分钟读取缓存）。
 	DeviceTokenFile string
 
+	// EgressIPs 出站源 IP 池（多 WAN 分流）。空 = 不启用，系统默认出口。
+	// 非空时按账号 UID 稳定哈希分配（EgressIPFor），经 context 传到 Transport
+	// 的 DialContext 绑定 LocalAddr；需配合宿主机策略路由 + 爱快按源 IP 钉线。
+	EgressIPs []string
+
 	// refreshMu/refresh401Fail/refresh401Saved 401 按需刷新（RefreshAfter401）的
 	// 短负缓存与落盘去重：同账号多路并发请求前后脚撞 401 时，首个刷新失败且
 	// RefreshToken 未变则在负缓存窗口内不再重复打 /token/refresh；刷新成功后
@@ -719,6 +724,26 @@ func New() *Client {
 	}
 	c.SanitizeFingerprints.Store(true)
 	return c
+}
+
+// ConfigureEgress 装配多 WAN 分流出口池。
+//
+// 关键：Go 的 http.Transport 连接池 key（connectMethodKey）不含 LocalAddr——
+// 不同账号绑定不同出口 IP 时若共用连接池，后续请求会复用先前连接（源 IP 是别的
+// 账号的出口），造成出口 IP 串号，恰好制造「同 IP 多号」风险。故分流启用时
+// 禁用连接复用：每个请求独立建连，DialContext 按 ctx 里的出口 IP 绑定 LocalAddr，
+// 出口必定正确。对 SSE 长流无影响；短请求多一次 TLS 握手，可接受。
+func (c *Client) ConfigureEgress(ips []string) {
+	c.EgressIPs = ips
+	if len(ips) == 0 {
+		return
+	}
+	if tr, ok := c.HTTP.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+	}
+	if tr, ok := c.ChatHTTP.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+	}
 }
 
 // chatHTTP 返回聊天专用 client；未设置（如测试只注入 HTTP）时回落 HTTP。
@@ -937,7 +962,7 @@ func (c *Client) RefreshToken(a *auth.Auth) error {
 	}
 
 	endpoint := c.chatBase(a) + "/v2/plugin/auth/token/refresh"
-	ctx, cancel := context.WithTimeout(context.Background(), refreshIOTimeout)
+	ctx, cancel := context.WithTimeout(WithEgressIP(context.Background(), EgressIPFor(a.UID, c.EgressIPs)), refreshIOTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
@@ -1155,6 +1180,8 @@ func (c *Client) ChatStreamContext(ctx context.Context, a *auth.Auth, body []byt
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 多 WAN 分流：把该账号的出口 IP 注入 ctx，DialContext 绑定为连接源 IP。
+	ctx = WithEgressIP(ctx, EgressIPFor(a.UID, c.EgressIPs))
 	prepared := c.prepareBody(body, a.Realm(), a.UID, meta.ConversationID)
 	if c.globalOn(a) {
 		prepared = ensureConsoleSystem(prepared)

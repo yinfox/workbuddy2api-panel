@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -147,6 +148,10 @@ type Config struct {
 		DeviceTokenFile string `json:"device_token_file"`
 		// PassthroughIP 是否透传客户端 IP 给上游（默认 false，反代安全边界）。
 		PassthroughIP bool `json:"passthrough_ip"`
+		// EgressIPs 多 WAN 分流出口源 IP 池（如 ["192.168.5.81","192.168.5.82"]）。
+		// 空 = 不启用。账号按 UID 稳定哈希分配其一，需配合宿主机策略路由 +
+		// 爱快 stream_ipport 按源 IP 钉线；改动需重启进程（Transport 构造期绑定）。
+		EgressIPs []string `json:"egress_ips"`
 	} `json:"upstream"`
 
 	Features struct {
@@ -601,6 +606,21 @@ func (c *Config) normalize() error {
 	}
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
+	}
+	// EgressIPs 只保留合法 IPv4 单播地址（非法项静默丢弃，空池 = 不启用分流）。
+	// 用 slice 重建而非原地删，避免热重载反复 normalize 时的底层数组复用歧义。
+	if len(c.Upstream.EgressIPs) > 0 {
+		valid := make([]string, 0, len(c.Upstream.EgressIPs))
+		seen := make(map[string]bool, len(c.Upstream.EgressIPs))
+		for _, s := range c.Upstream.EgressIPs {
+			ip := net.ParseIP(strings.TrimSpace(s))
+			if ip == nil || ip.To4() == nil || ip.IsUnspecified() || seen[ip.String()] {
+				continue
+			}
+			seen[ip.String()] = true
+			valid = append(valid, ip.String())
+		}
+		c.Upstream.EgressIPs = valid
 	}
 	if !strings.HasPrefix(c.Listen, ":") && !strings.Contains(c.Listen, ":") {
 		c.Listen = ":" + c.Listen
